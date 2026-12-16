@@ -1,0 +1,3 @@
+이 폴더의 사전 파일은 JMdict/EDICT(Electronic Dictionary Research and Development Group)에서 온 것으로,
+Creative Commons Attribution-ShareAlike 4.0 라이선스를 따릅니다. https://www.edrdg.org/edrdg/licence.html
+단어 첫 글자 기준으로 64개 파일로 나눴습니다.

@@ -105,6 +105,24 @@ details.box[open] summary{margin-bottom:10px}
 
 .char{background:var(--bg2);border:1px solid var(--line);border-radius:12px;padding:12px 14px;margin-bottom:10px}
 
+/* 사전 */
+.look{background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:10px 12px;margin:0 0 10px;font-size:14px}
+.look .lh{display:flex;align-items:center;gap:8px;margin-bottom:6px;flex-wrap:wrap}
+.look .lh b{font-size:16px}
+.look .lh .sp{flex:1}
+.look .gl{border-left:3px solid var(--hlb);padding:2px 10px;margin:0 0 8px}
+.look .ent{padding:7px 0;border-top:1px solid var(--line)}
+.look .ent:first-of-type{border-top:0}
+.look .hw{font-size:17px}
+.look .rd{color:var(--tx2);font-size:13px;margin-left:4px}
+.look .why{font-size:11px;color:#06221b;background:var(--ac);border-radius:5px;padding:0 6px;margin-left:6px;vertical-align:2px}
+.look .cm{font-size:11px;color:var(--hlb);margin-left:6px}
+.look .mean{color:var(--tx);margin-top:2px;line-height:1.5}
+.look .mean small{color:var(--tx3)}
+.look .ea{display:flex;gap:6px;margin-top:6px}
+.look .foot{font-size:11px;color:var(--tx3);margin-top:8px}
+.look .foot a{color:var(--tx3)}
+.seg .src{cursor:pointer}
 #toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);background:#0c0d0e;border:1px solid var(--line);padding:9px 16px;border-radius:20px;font-size:13px;opacity:0;transition:opacity .2s;pointer-events:none;z-index:50;max-width:90%}
 #toast.show{opacity:1}
 @media (max-width:640px){
@@ -155,6 +173,7 @@ details.box[open] summary{margin-bottom:10px}
 </main>
 <div id="toast"></div>
 <input type="file" id="backupIn" hidden>
+<script src="dict.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

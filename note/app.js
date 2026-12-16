@@ -255,7 +255,7 @@ function segHtml(s, i) {
       <button class="btn sm ghost danger" data-a="del" title="이 줄 지우기">✕</button>
     </div>
     <div class="src jp">${src}</div>
-    <div class="termnote" hidden></div>
+    <div class="look" hidden></div>
     ${chips.length ? `<div class="chips">${chips.join('')}</div>` : ''}
     ${ch && (ch.speech || '').trim() ? `<div class="speech"><b>${esc(ch.name)}</b> ${esc(ch.speech)}</div>` : ''}
     ${simHtml ? `<div class="sims">${simHtml}</div>` : ''}
@@ -290,16 +290,13 @@ $('#segs').addEventListener('change', e => {
   s.charId = e.target.value; saveDraft(); rerenderSeg(s.id);
 });
 $('#segs').addEventListener('click', async e => {
-  const mk = e.target.closest('mark[data-h], .chip[data-h]');
-  if (mk) {
-    const card = mk.closest('.seg'), s = segOf(mk);
-    const h = findTerms(s.src, patternsFor(S.cur, s.charId))[+mk.dataset.h];
-    const box = $('.termnote', card);
-    if (h) {
-      box.hidden = false;
-      box.innerHTML = `<span class="jp">${esc(h.info.src)}</span> → <b>${esc(h.info.tr)}</b>${h.info.kind ? ' · ' + esc(h.info.kind) : ''}${h.info.common ? ' · 공통' : ''}${h.info.note ? '<br>' + esc(h.info.note) : ''}`;
-    }
-    return;
+  const chip = e.target.closest('.chip[data-h]');
+  if (chip) { const s = segOf(chip); const h = findTerms(s.src, patternsFor(S.cur, s.charId))[+chip.dataset.h]; if (h) showLook(chip.closest('.seg'), s, h.s, h); return; }
+  const srcEl = e.target.closest('.src');
+  if (srcEl) {
+    const sel = window.getSelection(); if (sel && !sel.isCollapsed && sel.toString().trim()) return; // 길게 눌러 고르는 중
+    const off = caretOffset(srcEl, e.clientX, e.clientY); if (off < 0) return;
+    const s = segOf(srcEl); showLook(srcEl.closest('.seg'), s, off); return;
   }
   const b = e.target.closest('[data-a]'); if (!b || b.tagName === 'SELECT') return;
   const s = segOf(b); if (!s) return;
@@ -332,6 +329,72 @@ $('#segs').addEventListener('click', async e => {
     renderWork();
   }
 });
+/* ---------------- 사전 찾기 ---------------- */
+function caretOffset(el, x, y) {
+  let node, off;
+  if (document.caretPositionFromPoint) { const p = document.caretPositionFromPoint(x, y); if (!p) return -1; node = p.offsetNode; off = p.offset; }
+  else if (document.caretRangeFromPoint) { const r = document.caretRangeFromPoint(x, y); if (!r) return -1; node = r.startContainer; off = r.startOffset; }
+  else return -1;
+  if (!el.contains(node) || node.nodeType !== 3) return -1;
+  // 누른 글자의 오른쪽 절반이면 캐럿이 글자 뒤에 오므로 한 칸 앞 글자로
+  const inside = o => { if (o < 0 || o >= node.length) return false; const r = document.createRange(); r.setStart(node, o); r.setEnd(node, o + 1); const b = r.getBoundingClientRect(); return x >= b.left - 1 && x <= b.right + 1 && y >= b.top - 2 && y <= b.bottom + 2; };
+  if (!inside(off) && inside(off - 1)) off--;
+  const r = document.createRange(); r.setStart(el, 0); r.setEnd(node, off);
+  return r.toString().length;
+}
+function meanHtml(glosses) {
+  return glosses.slice(0, 10).map(g => esc(g).replace(/\(([^)]{1,24})\)/g, '<small>($1)</small>')).join(' · ');
+}
+let lookSeq = 0;
+async function showLook(card, s, off, termHit) {
+  const box = $('.look', card); if (!box) return;
+  const text = s.src.slice(off);
+  if (!text.trim() || /^[\s\p{P}\p{S}]/u.test(text)) { box.hidden = true; return; }
+  const hits = findTerms(s.src, patternsFor(S.cur, s.charId));
+  const h = termHit || hits.find(x => off >= x.s && off < x.e);
+  const gl = h ? `<div class="gl"><span class="jp">${esc(h.info.src)}</span> → <b>${esc(h.info.tr)}</b>${h.info.kind ? ' · ' + esc(h.info.kind) : ''}${h.info.common ? ' · 공통' : ''}${h.info.note ? '<br><span style="color:var(--tx2)">' + esc(h.info.note) + '</span>' : ''}</div>` : '';
+  const seq = ++lookSeq;
+  box.hidden = false;
+  box.innerHTML = gl + '<div class="hint" style="margin:0">사전 찾는 중…</div>';
+  let groups;
+  try { groups = await Dict.lookup(s.src.slice(h ? h.s : off)); }
+  catch (err) {
+    if (seq !== lookSeq) return;
+    const w = s.src.slice(off, off + 4);
+    box.innerHTML = gl + `<div class="hint" style="margin:0">사전 파일을 받지 못했어요. 인터넷에 연결하거나 설정·백업 탭에서 사전을 미리 내려받아 주세요.</div>
+      <div class="ea"><button class="btn sm" data-naver="${esc(w)}">네이버 사전에서 찾기</button><button class="btn sm ghost" data-a="closelook">닫기</button></div>`;
+    return;
+  }
+  if (seq !== lookSeq) return;
+  const surf = groups[0] ? groups[0].surf : s.src.slice(off, off + 1);
+  const ents = groups.map((g, k) => {
+    const f = g.forms[0];
+    const others = g.forms.slice(1, 4).map(x => x.word + (x.read && x.read !== f.read ? '【' + x.read + '】' : '')).join(', ');
+    return `<div class="ent"><span class="hw jp">${esc(f.word)}</span>${f.read ? `<span class="rd jp">【${esc(f.read)}】</span>` : ''}
+      ${g.why.length ? `<span class="why">${esc((g.why.length > 1 ? g.why.filter(w => w !== 'て형') : g.why).join(' · '))}</span>` : ''}${g.common ? '<span class="cm">★ 자주 쓰임</span>' : ''}
+      ${others ? `<div class="rd jp" style="margin:0">${esc(others)}</div>` : ''}
+      <div class="mean">${meanHtml(g.glosses)}</div>
+      <div class="ea"><button class="btn sm" data-naver="${esc(f.word)}">네이버</button><button class="btn sm" data-toterm="${esc(g.surf)}" data-base="${esc(f.word)}">용어집에 넣기</button></div></div>`;
+  }).join('');
+  box.innerHTML = gl + `<div class="lh"><b class="jp">「${esc(surf)}」</b><span class="sp"></span>
+      <button class="btn sm" data-naver="${esc(surf)}">네이버에서 찾기</button><button class="btn sm ghost" data-a="closelook">닫기</button></div>
+    ${ents || '<div class="hint" style="margin:0">사전에 없는 말이에요. 속어·신조어라면 네이버에서 찾아보고 용어집에 넣어 두세요.</div>'}
+    <div class="foot">뜻은 영어로 나와요 · 사전 데이터: <a href="https://www.edrdg.org/edrdg/licence.html" target="_blank" rel="noopener">JMdict/EDICT (EDRDG, CC BY-SA 4.0)</a></div>`;
+}
+$('#segs').addEventListener('click', e => {
+  const nv = e.target.closest('[data-naver]');
+  if (nv) { window.open(Dict.naver(nv.dataset.naver), '_blank', 'noopener'); return; }
+  const tt = e.target.closest('[data-toterm]');
+  if (tt) {
+    const card = tt.closest('.seg'); const slot = $('.addslot', card);
+    lastSel = tt.dataset.toterm;
+    if (slot.innerHTML) slot.innerHTML = '';
+    $('[data-a="addterm"]', card).click();
+    return;
+  }
+  if (e.target.closest('[data-a="closelook"]')) { const l = e.target.closest('.look'); l.hidden = true; l.innerHTML = ''; }
+});
+
 function renderBar() {
   const segs = draft().segs, done = segs.filter(s => s.done).length;
   const info = $('#workBar .info'); if (info) info.textContent = `${segs.length}줄 · 확정 ${done}줄`;
@@ -545,14 +608,33 @@ function renderSet() {
     </div>
     <h2>찾기 설정</h2>
     <div class="box"><label class="chk"><input type="checkbox" id="crossWork"${S.settings.crossWork ? ' checked' : ''}>비슷한 문장을 다른 작품의 번역 기록에서도 찾기</label></div>
+    <h2>오프라인 사전</h2>
+    <div class="box">
+      <p class="hint">번역 화면에서 원문 글자를 누르면 그 자리부터 단어를 찾아 뜻을 보여 줘요. 食べちゃった를 누르면 食べる로 찾는 식으로 활용형도 기본형으로 돌려서 찾아요. 뜻은 영어로 나오고, 각 단어에서 네이버 일본어사전(한국어 뜻)으로 바로 넘어갈 수 있어요.</p>
+      <p class="hint" id="dictStat">저장 상태 확인 중…</p>
+      <div class="row"><button class="btn pri" id="dictDl">사전 전체 내려받기 (약 14MB)</button></div>
+      <p class="hint" style="margin:10px 0 0;font-size:12px">내려받지 않아도 찾은 단어의 사전 파일은 그때그때 저장돼요. 인터넷 없이 쓰려면 한 번 전체를 받아 두세요.<br>사전 데이터: <a href="https://www.edrdg.org/edrdg/licence.html" target="_blank" rel="noopener" style="color:var(--tx2)">JMdict/EDICT — Electronic Dictionary Research and Development Group, CC BY-SA 4.0</a></p>
+    </div>
     <h2>백업</h2>
     <div class="box">
       <p class="hint">모든 데이터는 이 기기 안에만 저장돼요. 브라우저 데이터를 지우거나 기기를 바꾸면 사라지니, 가끔 백업 파일을 저장해서 구글 드라이브에 올려 두세요.</p>
       <div class="row"><button class="btn pri" id="bOut">전체 백업 저장</button><button class="btn" id="bIn">백업 불러오기 (합치기)</button></div>
     </div>`;
+  updDictStat();
+}
+async function updDictStat() {
+  const el = $('#dictStat'); if (!el) return;
+  try { const n = await Dict.cachedCount(); el.textContent = n >= Dict.SHARDS ? '사전 전체가 이 기기에 저장돼 있어요. 인터넷 없이 찾을 수 있어요.' : `사전 파일 ${Dict.SHARDS}개 중 ${n}개가 저장돼 있어요.`; }
+  catch (e) { el.textContent = ''; }
 }
 $('#tab-set').addEventListener('click', async e => {
   const id = e.target.id;
+  if (id === 'dictDl') {
+    const b = e.target; b.disabled = true;
+    try { await Dict.downloadAll((d, n) => { b.textContent = `내려받는 중… ${d} / ${n}`; }); toast('사전을 모두 내려받았어요'); }
+    catch (err) { toast('내려받다 멈췄어요. 인터넷 연결을 확인해 주세요', 3500); }
+    b.disabled = false; b.textContent = '사전 전체 내려받기 (약 14MB)'; updDictStat(); return;
+  }
   if (id === 'wRename') { const w = work(); w.name = $('#wName').value.trim() || w.name; await DB.put('works', w); renderWorkSel(); toast('이름을 바꿨어요'); }
   else if (id === 'wNew') newWork();
   else if (id === 'wDel') {
