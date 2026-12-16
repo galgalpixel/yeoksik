@@ -126,6 +126,8 @@ details.box[open] summary{margin-bottom:10px}
 .seg .src .tw{text-decoration:underline 2px var(--ac);text-underline-offset:6px;background:rgba(95,211,184,.14);border-radius:3px}
 .seg .src .tp{color:#9ecbff;text-decoration:underline dotted 2px #9ecbff;text-underline-offset:6px}
 .look .pt{font-size:13px;color:#9ecbff}
+.seg .yomi{color:var(--tx2);font-size:14px;margin:-4px 0 8px;white-space:pre-wrap;line-height:1.6}
+.seg .yomi.wait{color:var(--tx3);font-size:12px}
 #toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);background:#0c0d0e;border:1px solid var(--line);padding:9px 16px;border-radius:20px;font-size:13px;opacity:0;transition:opacity .2s;pointer-events:none;z-index:50;max-width:90%}
 #toast.show{opacity:1}
 @media (max-width:640px){
@@ -177,6 +179,7 @@ details.box[open] summary{margin-bottom:10px}
 <div id="toast"></div>
 <input type="file" id="backupIn" hidden>
 <script src="dict.js"></script>
+<script src="yomi.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

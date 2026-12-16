@@ -20,6 +20,9 @@
 - **번역 기록**: 확정한 대사가 쌓이고, 같은 문장은 자동으로 채우고 비슷한 문장은 다른 부분을 표시해 보여 줍니다.
 - **역식 연동**: 역식의 원문 TXT를 불러와 번역한 뒤 "역식용 번역 TXT"로 저장하면, 역식의 "번역 TXT 불러오기"로 메모에 채울 수 있습니다.
 - **사전**: 원문 글자를 누르면 그 자리부터 단어를 찾아 뜻을 보여 줍니다. 활용형(食べちゃった→食べる, 知らねえ→知らない 등)도 기본형으로 돌려 찾고, 네이버 일본어사전으로 바로 넘어갈 수 있습니다. 설정에서 전체를 내려받으면 인터넷 없이 씁니다.
+- **한글 발음**: 원문 아래에 한글 발음을 보여 줍니다 (형태소 분석기 kuromoji.js + IPADIC로 한자 읽기를 구함).
 - **백업**: 전체 데이터를 JSON 파일로 저장·합치기.
 
 사전 데이터: 이 앱은 [JMdict/EDICT](https://www.edrdg.org/wiki/index.php/JMdict-EDICT_Dictionary_Project) 사전 파일을 사용하며, 이 파일은 Electronic Dictionary Research and Development Group의 소유로 [그룹의 라이선스(CC BY-SA 4.0)](https://www.edrdg.org/edrdg/licence.html)에 따라 사용합니다. `note/dict/` 폴더의 파일은 같은 라이선스를 따릅니다.
+
+한글 발음 기능은 [kuromoji.js](https://github.com/takuyaa/kuromoji.js)(Apache License 2.0)와 mecab-ipadic 사전을 사용합니다. 라이선스와 고지는 `note/lib/` 폴더에 있습니다.

@@ -254,6 +254,7 @@ function renderWork() {
   // 이 기능 전에 넣은 줄(묶음 정보 없음)은 나중에 넣은 줄이 위로 오게 뒤집어서 맨 아래에
   const order = segs.map((s, i) => [s, i]).sort((a, b) => (b[0].batch || 0) - (a[0].batch || 0) || (a[0].batch ? a[1] - b[1] : b[1] - a[1]));
   $('#segs').innerHTML = order.map(([s, i]) => segHtml(s, i)).join('');
+  fillYomi();
 }
 const PARTICLES = [['から', '~부터 / ~니까'], ['まで', '~까지'], ['より', '~보다'], ['しか', '~밖에'], ['だけ', '~만'], ['ばかり', '~만 / ~뿐'], ['ほど', '~정도'],
   ['くらい', '~정도'], ['ぐらい', '~정도'], ['など', '~등'], ['なんか', '~같은 거'], ['なんて', '~따위 / ~라니'], ['って', '~라고 / ~란'], ['じゃん', '~잖아'],
@@ -278,6 +279,17 @@ function srcHtml(text, hits, tap) {
     out += seg; i = j;
   }
   return out;
+}
+function yomiHtml(text) {
+  if (S.settings.yomi === false) return '';
+  const h = Yomi.hangul(text);
+  return h == null ? '<div class="yomi wait">한글 발음 준비 중…</div>' : `<div class="yomi">${esc(h)}</div>`;
+}
+function fillYomi() {
+  if (S.settings.yomi === false || Yomi.ready()) return;
+  Yomi.load().then(() => {
+    for (const card of $$('.seg')) { const sg = segOf(card); const y = $('.yomi', card); if (sg && y) { y.classList.remove('wait'); y.textContent = Yomi.hangul(sg.src); } }
+  }).catch(() => { for (const y of $$('.seg .yomi.wait')) y.textContent = '발음 데이터를 받지 못했어요. 인터넷에 연결된 상태에서 한 번 열어 주세요.'; });
 }
 function segHtml(s, i) {
   const chars = charsOf(S.cur);
@@ -306,6 +318,7 @@ function segHtml(s, i) {
       <button class="btn sm ghost danger" data-a="del" title="이 줄 지우기">✕</button>
     </div>
     <div class="src jp">${src}</div>
+    ${yomiHtml(s.src)}
     <div class="look" hidden></div>
     ${chips.length ? `<div class="chips">${chips.join('')}</div>` : ''}
     ${ch && (ch.speech || '').trim() ? `<div class="speech"><b>${esc(ch.name)}</b> ${esc(ch.speech)}</div>` : ''}
@@ -664,6 +677,9 @@ function renderSet() {
     </div>
     <h2>찾기 설정</h2>
     <div class="box"><label class="chk"><input type="checkbox" id="crossWork"${S.settings.crossWork ? ' checked' : ''}>비슷한 문장을 다른 작품의 번역 기록에서도 찾기</label></div>
+    <h2>한글 발음</h2>
+    <div class="box"><label class="chk"><input type="checkbox" id="yomiOn"${S.settings.yomi !== false ? ' checked' : ''}>번역 화면에서 원문 아래에 한글 발음 보기</label>
+      <p class="hint" style="margin:6px 0 0">형태소 분석기(kuromoji, IPADIC)로 한자 읽는 법을 찾아 한글로 바꿔요. 처음 한 번 약 18MB를 내려받고, 그다음부터는 인터넷 없이 돼요. 사람 이름이나 특이한 읽기는 틀릴 수 있어요.</p></div>
     <h2>오프라인 사전</h2>
     <div class="box">
       <p class="hint">번역 화면에서 원문 글자를 누르면 그 자리부터 단어를 찾아 뜻을 보여 줘요. 食べちゃった를 누르면 食べる로 찾는 식으로 활용형도 기본형으로 돌려서 찾아요. 뜻은 영어로 나오고, 각 단어에서 네이버 일본어사전(한국어 뜻)으로 바로 넘어갈 수 있어요.</p>
@@ -710,7 +726,10 @@ $('#tab-set').addEventListener('click', async e => {
     toast('백업 파일을 저장했어요');
   } else if (id === 'bIn') $('#backupIn').click();
 });
-$('#tab-set').addEventListener('change', e => { if (e.target.id === 'crossWork') { S.settings.crossWork = e.target.checked; saveSettings(); } });
+$('#tab-set').addEventListener('change', e => {
+  if (e.target.id === 'crossWork') { S.settings.crossWork = e.target.checked; saveSettings(); }
+  if (e.target.id === 'yomiOn') { S.settings.yomi = e.target.checked; saveSettings(); if (S.settings.yomi) Yomi.load().catch(() => {}); }
+});
 $('#backupIn').addEventListener('change', async e => {
   const f = e.target.files[0]; e.target.value = ''; if (!f) return;
   try {
