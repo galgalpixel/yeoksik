@@ -1231,6 +1231,44 @@ function exportTxt(kind) {
   toast(`${name} TXT를 저장했어요`);
 }
 
+/* 번역 노트에서 만든 번역 TXT를 메모에 채우기 */
+function parseTrTxt(text) {
+  text = text.replace(/^﻿/, '').replace(/\r\n?/g, '\n');
+  const blocks = []; let cur = { page: null, pageName: '', items: [] }; blocks.push(cur); let last = null;
+  for (const raw of text.split('\n')) {
+    const l = raw.replace(/\s+$/, '');
+    const h = l.match(/^■\s*(\d+)\s*쪽\s*(?:\((.*)\))?/);
+    if (h) { cur = { page: +h[1], pageName: h[2] || '', items: [] }; blocks.push(cur); last = null; continue; }
+    const both = l.match(/^\s*(\d+)\.\s*원문:\s?(.*)$/);
+    if (both) { last = { n: +both[1], src: both[2], tr: '' }; cur.items.push(last); continue; }
+    const t = l.match(/^\s*번역:\s?(.*)$/);
+    if (t && last) { last.tr = t[1]; continue; }
+    const m = l.match(/^\s*(\d+)\.\s?(.*)$/);
+    if (m) { last = { n: +m[1], tr: m[2] }; cur.items.push(last); }
+  }
+  return blocks.filter(b => b.items.length);
+}
+$('#trIn').addEventListener('change', async e => {
+  const f = e.target.files[0]; e.target.value = ''; if (!f || !S.cur) return;
+  await flushSave();
+  const blocks = parseTrTxt(await f.text());
+  if (!blocks.length) { toast('"1. 번역문" 형식의 줄을 찾지 못했어요'); return; }
+  let filled = 0, made = 0, skipped = 0; const touched = new Set();
+  for (const b of blocks) {
+    const p = (b.pageName && S.pages.find(x => x.name === b.pageName)) || (b.page != null ? S.pages[b.page - 1] : S.cur);
+    if (!p) { skipped += b.items.filter(i => (i.tr || '').trim()).length; continue; }
+    for (const it of b.items) {
+      if (!(it.tr || '').trim()) continue;
+      let n = p.notes.find(x => x.n === it.n);
+      if (!n) { n = { id: uid(), n: it.n, rect: null, src: it.src || '', tr: '' }; p.notes.push(n); p.notes.sort((a, c) => a.n - c.n); made++; }
+      n.tr = it.tr; filled++; touched.add(p);
+    }
+  }
+  for (const p of touched) { if (p === S.cur) markDirty(); else await DB.put('pages', p); }
+  renderMemo(); switchTab('memo');
+  toast(`번역 ${filled}줄을 채웠어요` + (made ? ` (새 메모 ${made}개)` : '') + (skipped ? ` · 맞는 페이지가 없어 ${skipped}줄은 건너뜀` : ''), 3500);
+});
+
 /* ZIP (무압축) */
 const CRC = (() => { const t = new Uint32Array(256); for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; } return t; })();
 function crc32(d) { let c = 0xffffffff; for (let i = 0; i < d.length; i++) c = CRC[(c ^ d[i]) & 255] ^ (c >>> 8); return (c ^ 0xffffffff) >>> 0; }
@@ -1277,6 +1315,7 @@ menu.addEventListener('click', e => {
   const a = b.dataset.act;
   if (!S.cur && a !== 'reset') { toast('이미지를 먼저 불러오세요'); return; }
   ({ png: exportPng, zip: exportZip, 'txt-src': () => exportTxt('src'), 'txt-tr': () => exportTxt('tr'), 'txt-both': () => exportTxt('both'),
+     'txt-import': () => $('#trIn').click(),
      'page-prev': () => movePage(-1), 'page-next': () => movePage(1), 'page-del': deletePage, reset: resetAll })[a]();
 });
 $('#undoBtn').addEventListener('click', undo);

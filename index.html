@@ -200,6 +200,7 @@ input[type=color]{width:38px;height:32px;padding:0;border:1px solid var(--line);
   <button data-act="txt-src">원문 TXT 저장</button>
   <button data-act="txt-tr">번역 TXT 저장</button>
   <button data-act="txt-both">원문+번역 대조 TXT 저장</button>
+  <button data-act="txt-import">번역 TXT 불러오기 (번역 노트)</button>
   <hr>
   <small>페이지</small>
   <button data-act="page-prev">이 페이지를 앞으로</button>
@@ -208,6 +209,7 @@ input[type=color]{width:38px;height:32px;padding:0;border:1px solid var(--line);
   <button data-act="reset" class="danger">새 작업 시작 (모두 비우기)</button>
 </div>
 
+<input type="file" id="trIn" hidden>
 <input type="file" id="fontIn" accept=".ttf,.otf,.woff,.woff2,font/*" hidden>
 <script src="app.js"></script>
 </body>

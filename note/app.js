@@ -1,0 +1,640 @@
+'use strict';
+/* 번역 노트 — 번역기 없이 쓰는 나만의 용어집·번역 기록 */
+
+const $ = (s, r = document) => r.querySelector(s);
+const $$ = (s, r = document) => [...r.querySelectorAll(s)];
+const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const KINDS = ['속어', '은어', '말버릇', '고유명사', '효과음', '호칭', '기타'];
+const COMMON = 'common';
+
+/* ---------------- 저장소 ---------------- */
+const DB = {
+  db: null,
+  open() {
+    return new Promise((res, rej) => {
+      const r = indexedDB.open('beonyeok-note', 1);
+      r.onupgradeneeded = () => {
+        const d = r.result;
+        for (const s of ['works', 'terms', 'chars', 'tm']) d.createObjectStore(s, { keyPath: 'id' });
+        d.createObjectStore('drafts', { keyPath: 'workId' });
+        d.createObjectStore('meta');
+      };
+      r.onsuccess = () => { DB.db = r.result; res(); };
+      r.onerror = () => rej(r.error);
+    });
+  },
+  run(store, mode, fn) {
+    return new Promise((res, rej) => {
+      const t = DB.db.transaction(store, mode); const req = fn(t.objectStore(store)); let out;
+      if (req) req.onsuccess = () => { out = req.result; };
+      t.oncomplete = () => res(out); t.onerror = () => rej(t.error); t.onabort = () => rej(t.error);
+    });
+  },
+  all: s => DB.run(s, 'readonly', o => o.getAll()),
+  get: (s, k) => DB.run(s, 'readonly', o => o.get(k)),
+  put: (s, v, k) => DB.run(s, 'readwrite', o => (k === undefined ? o.put(v) : o.put(v, k))),
+  del: (s, k) => DB.run(s, 'readwrite', o => o.delete(k)),
+  putMany: (s, arr) => DB.run(s, 'readwrite', o => { for (const v of arr) o.put(v); }),
+};
+
+const S = {
+  works: [], terms: [], chars: [], tm: [], drafts: {},
+  cur: null, tab: 'work',
+  settings: { crossWork: false },
+  termScope: 'work', termQ: '', editTerm: null,
+  tmQ: '', tmChar: '', tmLimit: 150,
+};
+const draft = () => (S.drafts[S.cur] ||= { workId: S.cur, ep: '', segs: [] });
+const work = () => S.works.find(w => w.id === S.cur);
+const charsOf = id => S.chars.filter(c => c.workId === id);
+const termsFor = id => S.terms.filter(t => t.workId === id || t.workId === COMMON);
+
+let toastT;
+function toast(m, ms = 2200) { const t = $('#toast'); t.textContent = m; t.classList.add('show'); clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove('show'), ms); }
+function download(text, name, type = 'text/plain;charset=utf-8') {
+  const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([text], { type })); a.download = name;
+  document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+}
+const timers = {};
+function later(key, fn, ms = 500) { clearTimeout(timers[key]); timers[key] = setTimeout(fn, ms); }
+const saveDraft = () => later('draft', () => DB.put('drafts', draft()));
+const saveSettings = () => DB.put('meta', { settings: S.settings, cur: S.cur }, 'settings');
+
+/* ---------------- 일본어 정규화·찾기 ---------------- */
+// 전각/반각, 대소문자, 가타카나/히라가나 차이를 무시하고 비교
+function normChar(c) {
+  let n = c.normalize('NFKC').toLowerCase();
+  return n.replace(/[ァ-ヶ]/g, ch => String.fromCharCode(ch.charCodeAt(0) - 0x60));
+}
+function normMap(s) {
+  let out = ''; const map = []; let pos = 0;
+  for (const c of s) {
+    const n = normChar(c);
+    if (!/^\s+$/.test(n)) for (const k of n) { out += k; map.push(pos); }
+    pos += c.length;
+  }
+  map.push(pos);
+  return { n: out, map };
+}
+const norm = s => normMap(s || '').n;
+const fuzzKey = s => norm(s).replace(/[\p{P}\p{S}ー〜～…・]/gu, '');
+
+function patternsFor(workId, charId) {
+  const pats = [];
+  const add = (text, info) => { const k = norm(text); if (k) pats.push({ k, info }); };
+  for (const t of termsFor(workId)) {
+    const info = { type: 'term', id: t.id, src: t.src, tr: t.tr, kind: t.kind, note: t.note, common: t.workId === COMMON };
+    add(t.src, info); for (const a of t.alts || []) add(a, info);
+  }
+  for (const c of charsOf(workId)) {
+    if (c.name && c.nameTr) add(c.name, { type: 'name', id: c.id, src: c.name, tr: c.nameTr, kind: '인물' });
+    for (const a of c.nameAlts || []) if (c.nameTr) add(a, { type: 'name', id: c.id, src: a, tr: c.nameTr, kind: '인물' });
+  }
+  const ch = charId && S.chars.find(c => c.id === charId);
+  if (ch) for (const p of ch.phrases || []) add(p.src, { type: 'phrase', id: ch.id + p.src, src: p.src, tr: p.tr, kind: ch.name + '의 표현' });
+  return pats;
+}
+function findTerms(src, pats) {
+  const { n, map } = normMap(src);
+  const hits = [];
+  for (const p of pats) {
+    let i = n.indexOf(p.k);
+    while (i >= 0) { hits.push({ s: i, e: i + p.k.length, info: p.info }); i = n.indexOf(p.k, i + 1); }
+  }
+  hits.sort((a, b) => a.s - b.s || (b.e - b.s) - (a.e - a.s));
+  const out = []; let end = -1;
+  for (const h of hits) if (h.s >= end) { out.push({ s: map[h.s], e: map[h.e], info: h.info }); end = h.e; }
+  return out;
+}
+
+/* 비슷한 문장 찾기 (글자 2개씩 묶어 겹치는 정도) */
+function grams(s) {
+  const m = new Map(); let n = 0;
+  if (s.length === 1) { m.set(s, 1); return { m, n: 1 }; }
+  for (let i = 0; i < s.length - 1; i++) { const g = s.slice(i, i + 2); m.set(g, (m.get(g) || 0) + 1); n++; }
+  return { m, n };
+}
+function dice(a, b) {
+  if (!a.n || !b.n) return 0;
+  let inter = 0; const [x, y] = a.m.size < b.m.size ? [a.m, b.m] : [b.m, a.m];
+  for (const [k, v] of x) { const w = y.get(k); if (w) inter += Math.min(v, w); }
+  return 2 * inter / (a.n + b.n);
+}
+function tmGrams(e) { if (!e._g || e._k !== e.src) { e._k = e.src; e._f = fuzzKey(e.src); e._g = grams(e._f); } return e._g; }
+function similar(src, charId, workId, limit = 3) {
+  const f = fuzzKey(src); if (!f) return [];
+  const g = grams(f), res = [];
+  for (const e of S.tm) {
+    if (!S.settings.crossWork && e.workId !== workId) continue;
+    const eg = tmGrams(e);
+    let sc = e._f === f ? 1 : dice(g, eg);
+    if (sc < 0.45) continue;
+    if (sc < 1 && charId && e.charId === charId) sc = Math.min(0.999, sc + 0.03);
+    res.push({ e, sc });
+  }
+  res.sort((a, b) => b.sc - a.sc || (b.e.updated || 0) - (a.e.updated || 0));
+  return res.slice(0, limit);
+}
+/* 예전 원문에서 지금 문장과 다른 글자 표시 */
+function diffHtml(old, cur) {
+  const a = [...old], b = [...cur];
+  if (a.length * b.length > 40000) return esc(old);
+  const na = a.map(normChar), nb = b.map(normChar);
+  const dp = Array.from({ length: a.length + 1 }, () => new Uint16Array(b.length + 1));
+  for (let i = a.length - 1; i >= 0; i--) for (let j = b.length - 1; j >= 0; j--)
+    dp[i][j] = na[i] === nb[j] ? dp[i + 1][j + 1] + 1 : Math.max(dp[i + 1][j], dp[i][j + 1]);
+  let i = 0, j = 0, out = '';
+  while (i < a.length) {
+    if (j < b.length && na[i] === nb[j]) { out += esc(a[i]); i++; j++; }
+    else if (j < b.length && dp[i][j + 1] >= dp[i + 1][j]) j++;
+    else { out += `<ins>${esc(a[i])}</ins>`; i++; }
+  }
+  return out;
+}
+
+/* ---------------- 원문 넣기 ---------------- */
+function parseText(text) {
+  text = text.replace(/^﻿/, '').replace(/\r\n?/g, '\n');
+  const lines = text.split('\n');
+  const structured = lines.some(l => /^■\s*\d+\s*쪽/.test(l));
+  const segs = [];
+  if (!structured) {
+    for (const l of lines) { const t = l.trim(); if (t) segs.push({ src: t }); }
+    return segs;
+  }
+  let page = null, pageName = '', last = null;
+  for (const raw of lines) {
+    const l = raw.replace(/\s+$/, '');
+    const h = l.match(/^■\s*(\d+)\s*쪽\s*(?:\((.*)\))?/);
+    if (h) { page = +h[1]; pageName = h[2] || ''; last = null; continue; }
+    const both = l.match(/^\s*(\d+)\.\s*원문:\s?(.*)$/);
+    if (both) { last = { src: both[2], meta: { page, pageName, n: +both[1] } }; segs.push(last); continue; }
+    const trl = l.match(/^\s*번역:\s?(.*)$/);
+    if (trl && last) { last.tr = trl[1]; continue; }
+    const m = l.match(/^\s*(\d+)\.\s?(.*)$/);
+    if (m) { last = { src: m[2], meta: { page, pageName, n: +m[1] } }; segs.push(last); continue; }
+    if (l.trim() && last) last.src += '\n' + l.trim();
+  }
+  return segs.filter(s => s.src.trim() || s.tr);
+}
+function addSegs(list) {
+  const d = draft(); let auto = 0;
+  for (const x of list) {
+    const seg = { id: uid(), src: x.src.trim(), tr: x.tr || '', charId: '', done: false, from: '', meta: x.meta || null };
+    if (!seg.tr) {
+      const best = similar(seg.src, '', S.cur, 1)[0];
+      if (best && best.sc === 1) { seg.tr = best.e.tr; seg.charId = best.e.charId || ''; seg.from = 'tm'; auto++; }
+    }
+    d.segs.push(seg);
+  }
+  saveDraft(); renderWork();
+  toast(`${list.length}줄을 넣었어요` + (auto ? ` · ${auto}줄은 예전 번역으로 채웠어요` : ''), 3000);
+}
+$('#addSrc').addEventListener('click', () => {
+  const v = $('#srcIn').value; const segs = parseText(v);
+  if (!segs.length) { toast('원문을 먼저 적어 주세요'); return; }
+  addSegs(segs); $('#srcIn').value = ''; $('#inBox').open = false;
+});
+$('#txtIn').addEventListener('change', async e => {
+  const f = e.target.files[0]; e.target.value = ''; if (!f) return;
+  const segs = parseText(await f.text());
+  if (!segs.length) { toast('읽을 수 있는 원문이 없어요'); return; }
+  addSegs(segs); $('#inBox').open = false;
+});
+$('#epIn').addEventListener('input', e => { draft().ep = e.target.value; saveDraft(); });
+
+/* ---------------- 번역 화면 ---------------- */
+function segLabel(s, i) { return s.meta && s.meta.page != null ? `${s.meta.page}쪽-${s.meta.n}` : `#${i + 1}`; }
+function renderWork() {
+  const d = draft(), segs = d.segs;
+  $('#epIn').value = d.ep || '';
+  const done = segs.filter(s => s.done).length;
+  $('#workBar').innerHTML = segs.length ? `
+    <span class="info">${segs.length}줄 · 확정 ${done}줄</span><span class="sp"></span>
+    <button class="btn sm" data-w="confirmAll">번역 있는 줄 모두 확정</button>
+    <button class="btn sm" data-w="exportTr">역식용 번역 TXT</button>
+    <button class="btn sm" data-w="exportBoth">원문+번역 TXT</button>
+    <button class="btn sm ghost danger" data-w="clear">목록 비우기</button>` : '';
+  if (!segs.length) {
+    $('#segs').innerHTML = `<div class="empty">위의 <b>원문 넣기</b>를 열어 대사를 붙여 넣거나 TXT를 불러오세요.<br>용어집과 번역 기록이 쌓일수록 옆에서 더 많이 도와줘요.</div>`;
+    $('#inBox').open = true; return;
+  }
+  $('#segs').innerHTML = segs.map((s, i) => segHtml(s, i)).join('');
+}
+function segHtml(s, i) {
+  const chars = charsOf(S.cur);
+  const hits = findTerms(s.src, patternsFor(S.cur, s.charId));
+  let src = '', p = 0;
+  hits.forEach((h, k) => {
+    src += esc(s.src.slice(p, h.s));
+    src += `<mark class="${h.info.type === 'name' ? 'name' : ''}" data-h="${k}">${esc(s.src.slice(h.s, h.e))}</mark>`;
+    p = h.e;
+  });
+  src += esc(s.src.slice(p));
+  const seen = new Set(), chips = [];
+  hits.forEach((h, k) => {
+    const key = h.info.type + h.info.id; if (seen.has(key)) return; seen.add(key);
+    chips.push(`<span class="chip ${h.info.type === 'name' ? 'name' : ''}" data-h="${k}"><span class="jp">${esc(h.info.src)}</span><span class="arrow">→</span><b>${esc(h.info.tr)}</b>${h.info.kind ? `<small>${esc(h.info.kind)}</small>` : ''}</span>`);
+  });
+  const ch = s.charId && S.chars.find(c => c.id === s.charId);
+  const sims = similar(s.src, s.charId, S.cur, 4).filter(({ e, sc }) => !(sc === 1 && e.tr === (s.tr || '').trim())).slice(0, 3);
+  const simHtml = sims.map(({ e, sc }) => {
+    const who = e.charId && S.chars.find(c => c.id === e.charId);
+    return `<div class="sim"><span class="pct ${sc === 1 ? 'full' : ''}">${sc === 1 ? '같음' : Math.round(sc * 100) + '%'}</span>
+      <div class="t"><div class="s jp">${sc === 1 ? esc(e.src) : diffHtml(e.src, s.src)}</div><div>${esc(e.tr)}</div>
+      <div class="who">${who ? esc(who.name) + ' · ' : ''}${e.ep ? esc(e.ep) + ' · ' : ''}${e.workId !== S.cur ? esc((S.works.find(w => w.id === e.workId) || {}).name || '') : ''}</div></div>
+      <button class="btn sm" data-a="use" data-tm="${e.id}">적용</button></div>`;
+  }).join('');
+  return `<div class="seg ${s.done ? 'done' : ''}" data-id="${s.id}">
+    <div class="top"><span class="no">${segLabel(s, i)}</span>
+      <select class="who" data-a="who"><option value="">말하는 사람</option>${chars.map(c => `<option value="${c.id}"${c.id === s.charId ? ' selected' : ''}>${esc(c.name)}${c.nameTr ? ' (' + esc(c.nameTr) + ')' : ''}</option>`).join('')}</select>
+      ${s.done ? '<span class="state">✓ 확정</span>' : s.from === 'tm' ? '<span class="state tm">예전 번역에서 채움</span>' : ''}
+      <span class="sp"></span>
+      <button class="btn sm ghost" data-a="addterm">＋용어</button>
+      <button class="btn sm ghost danger" data-a="del" title="이 줄 지우기">✕</button>
+    </div>
+    <div class="src jp">${src}</div>
+    <div class="termnote" hidden></div>
+    ${chips.length ? `<div class="chips">${chips.join('')}</div>` : ''}
+    ${ch && (ch.speech || '').trim() ? `<div class="speech"><b>${esc(ch.name)}</b> ${esc(ch.speech)}</div>` : ''}
+    ${simHtml ? `<div class="sims">${simHtml}</div>` : ''}
+    <textarea class="tr" rows="2" placeholder="번역">${esc(s.tr)}</textarea>
+    <div class="acts"><button class="btn sm pri" data-a="ok">${s.done ? '다시 확정' : '확정해서 기록에 저장'}</button></div>
+    <div class="addslot"></div>
+  </div>`;
+}
+function rerenderSeg(id) {
+  const d = draft(), i = d.segs.findIndex(s => s.id === id); if (i < 0) return;
+  const el = $(`.seg[data-id="${id}"]`); if (!el) return;
+  const t = document.createElement('div'); t.innerHTML = segHtml(d.segs[i], i);
+  el.replaceWith(t.firstElementChild);
+}
+function segOf(el) { const c = el.closest('.seg'); return c && draft().segs.find(s => s.id === c.dataset.id); }
+
+let lastSel = '';
+$('#segs').addEventListener('pointerdown', e => {
+  if (e.target.closest('[data-a="addterm"]')) {
+    const sel = window.getSelection(); lastSel = sel && sel.rangeCount && sel.toString().trim() || '';
+  }
+});
+$('#segs').addEventListener('input', e => {
+  if (!e.target.classList.contains('tr')) return;
+  const s = segOf(e.target); if (!s) return;
+  s.tr = e.target.value; s.from = s.from === 'tm' ? 'tm' : '';
+  saveDraft();
+});
+$('#segs').addEventListener('change', e => {
+  if (e.target.dataset.a !== 'who') return;
+  const s = segOf(e.target); if (!s) return;
+  s.charId = e.target.value; saveDraft(); rerenderSeg(s.id);
+});
+$('#segs').addEventListener('click', async e => {
+  const mk = e.target.closest('mark[data-h], .chip[data-h]');
+  if (mk) {
+    const card = mk.closest('.seg'), s = segOf(mk);
+    const h = findTerms(s.src, patternsFor(S.cur, s.charId))[+mk.dataset.h];
+    const box = $('.termnote', card);
+    if (h) {
+      box.hidden = false;
+      box.innerHTML = `<span class="jp">${esc(h.info.src)}</span> → <b>${esc(h.info.tr)}</b>${h.info.kind ? ' · ' + esc(h.info.kind) : ''}${h.info.common ? ' · 공통' : ''}${h.info.note ? '<br>' + esc(h.info.note) : ''}`;
+    }
+    return;
+  }
+  const b = e.target.closest('[data-a]'); if (!b || b.tagName === 'SELECT') return;
+  const s = segOf(b); if (!s) return;
+  const a = b.dataset.a;
+  if (a === 'use') {
+    const t = S.tm.find(x => x.id === b.dataset.tm); if (!t) return;
+    s.tr = t.tr; if (!s.charId && t.charId) s.charId = t.charId; s.from = 'tm';
+    saveDraft(); rerenderSeg(s.id);
+    const ta = $(`.seg[data-id="${s.id}"] textarea.tr`); ta && ta.focus();
+  } else if (a === 'ok') {
+    if (await confirmSeg(s)) { for (const o of draft().segs) rerenderSeg(o.id); renderBar(); }
+  } else if (a === 'del') {
+    if ((s.tr || '').trim() && !confirm('이 줄을 목록에서 지울까요? (번역 기록에 저장된 건 남아요)')) return;
+    const d = draft(); d.segs = d.segs.filter(x => x !== s); saveDraft(); renderWork();
+  } else if (a === 'addterm') {
+    const slot = $('.addslot', b.closest('.seg'));
+    if (slot.innerHTML) { slot.innerHTML = ''; return; }
+    slot.innerHTML = `<div class="addterm">
+      <input type="text" class="jp" data-f="src" placeholder="원문 단어·표현" value="${esc(lastSel)}">
+      <input type="text" data-f="tr" placeholder="이렇게 번역">
+      <select data-f="scope"><option value="work">이 작품</option><option value="common">공통</option></select>
+      <button class="btn sm pri" data-a="saveterm">저장</button></div>`;
+    $(lastSel ? '[data-f=tr]' : '[data-f=src]', slot).focus();
+  } else if (a === 'saveterm') {
+    const slot = b.closest('.addterm');
+    const src = $('[data-f=src]', slot).value.trim(), tr = $('[data-f=tr]', slot).value.trim();
+    if (!src || !tr) { toast('원문과 번역을 모두 적어 주세요'); return; }
+    await saveTerm({ id: uid(), workId: $('[data-f=scope]', slot).value === 'common' ? COMMON : S.cur, src, tr, alts: [], kind: '', note: '' });
+    toast(`용어집에 넣었어요: ${src} → ${tr}`);
+    renderWork();
+  }
+});
+function renderBar() {
+  const segs = draft().segs, done = segs.filter(s => s.done).length;
+  const info = $('#workBar .info'); if (info) info.textContent = `${segs.length}줄 · 확정 ${done}줄`;
+}
+async function confirmSeg(s, quiet) {
+  const tr = (s.tr || '').trim();
+  if (!tr) { if (!quiet) toast('번역을 먼저 적어 주세요'); return false; }
+  const key = fuzzKey(s.src);
+  let e = S.tm.find(x => x.workId === S.cur && fuzzKey(x.src) === key && (x.charId || '') === (s.charId || ''));
+  const now = Date.now();
+  if (e) { e.src = s.src; e.tr = tr; e.updated = now; e.ep = draft().ep || e.ep; }
+  else { e = { id: uid(), workId: S.cur, src: s.src, tr, charId: s.charId || '', ep: draft().ep || '', created: now, updated: now }; S.tm.push(e); }
+  await DB.put('tm', cleanTm(e));
+  s.done = true; s.from = ''; saveDraft();
+  // 같은 원문인데 아직 비어 있는 줄은 바로 채움
+  for (const o of draft().segs) if (o !== s && !o.done && !(o.tr || '').trim() && fuzzKey(o.src) === key) { o.tr = tr; o.from = 'tm'; rerenderSeg(o.id); }
+  updCounts();
+  if (!quiet) toast('번역 기록에 저장했어요');
+  return true;
+}
+const cleanTm = e => ({ id: e.id, workId: e.workId, src: e.src, tr: e.tr, charId: e.charId, ep: e.ep, created: e.created, updated: e.updated });
+
+$('#workBar').addEventListener('click', async e => {
+  const b = e.target.closest('[data-w]'); if (!b) return;
+  const d = draft();
+  if (b.dataset.w === 'confirmAll') {
+    let n = 0; for (const s of d.segs) if (!s.done && (s.tr || '').trim()) { if (await confirmSeg(s, true)) n++; }
+    renderWork(); toast(n ? `${n}줄을 확정했어요` : '확정할 번역이 없어요');
+  } else if (b.dataset.w === 'exportTr') exportTxt(false);
+  else if (b.dataset.w === 'exportBoth') exportTxt(true);
+  else if (b.dataset.w === 'clear') {
+    const left = d.segs.filter(s => !s.done && (s.tr || '').trim()).length;
+    if (!confirm(left ? `확정하지 않은 번역이 ${left}줄 있어요. 그래도 목록을 비울까요?` : '목록을 비울까요? (번역 기록은 그대로 남아요)')) return;
+    d.segs = []; saveDraft(); renderWork();
+  }
+});
+function exportTxt(both) {
+  const segs = draft().segs; if (!segs.length) return;
+  const lines = []; let lastPage;
+  segs.forEach((s, i) => {
+    const m = s.meta;
+    if (m && m.page != null && m.page !== lastPage) { if (lines.length) lines.push(''); lines.push(`■ ${m.page}쪽${m.pageName ? ` (${m.pageName})` : ''}`); lastPage = m.page; }
+    const n = m && m.n != null ? m.n : i + 1;
+    if (both) { lines.push(`${n}. 원문: ${s.src.replace(/\n/g, ' ')}`); lines.push(`   번역: ${(s.tr || '').replace(/\n/g, ' ')}`); }
+    else lines.push(`${n}. ${(s.tr || '').replace(/\n/g, ' ')}`);
+  });
+  const name = (work().name || '번역') + (draft().ep ? '_' + draft().ep : '') + (both ? '_원문번역' : '_번역') + '.txt';
+  download('﻿' + lines.join('\r\n') + '\r\n', name.replace(/[\\/:*?"<>|]/g, '_'));
+  toast('TXT를 저장했어요');
+}
+
+/* ---------------- 용어집 ---------------- */
+async function saveTerm(t) {
+  const i = S.terms.findIndex(x => x.id === t.id);
+  if (i >= 0) S.terms[i] = t; else S.terms.push(t);
+  await DB.put('terms', t); updCounts();
+}
+function renderTerms() {
+  const el = $('#tab-terms');
+  const scopeId = S.termScope === 'common' ? COMMON : S.cur;
+  const q = norm(S.termQ);
+  const list = S.terms.filter(t => t.workId === scopeId && (!q || norm(t.src + ' ' + (t.alts || []).join(' ')).includes(q) || norm(t.tr).includes(q) || norm(t.note || '').includes(q)))
+    .sort((a, b) => a.src.localeCompare(b.src, 'ja'));
+  const ed = S.editTerm ? S.terms.find(t => t.id === S.editTerm) : null;
+  el.innerHTML = `
+    <div class="row" style="margin-bottom:12px"><h2 style="margin:0">용어집</h2><span class="sp"></span>
+      <div class="seg2"><button data-sc="work" class="${S.termScope === 'work' ? 'on' : ''}">${esc(work().name)}</button><button data-sc="common" class="${S.termScope === 'common' ? 'on' : ''}">모든 작품 공통</button></div></div>
+    <p class="hint">${S.termScope === 'common' ? '공통 용어는 모든 작품의 번역 화면에 나와요. 자주 쓰는 속어나 말투를 넣어 두세요.' : '이 작품에서만 쓰는 고유명사, 기술 이름, 은어 등을 넣어 두세요.'} 가타카나·히라가나, 전각·반각 차이는 알아서 맞춰 찾아요.</p>
+    <div class="box" id="termForm">
+      <div class="grid2">
+        <div><span class="lbl">원문</span><input type="text" class="jp" id="tSrc" value="${esc(ed ? ed.src : '')}" placeholder="예: マジ"></div>
+        <div><span class="lbl">번역</span><input type="text" id="tTr" value="${esc(ed ? ed.tr : '')}" placeholder="예: 진짜"></div>
+        <div><span class="lbl">다른 표기 (쉼표로 구분)</span><input type="text" class="jp" id="tAlts" value="${esc(ed ? (ed.alts || []).join(', ') : '')}" placeholder="예: まじで, マジで"></div>
+        <div><span class="lbl">분류</span><select id="tKind"><option value="">(없음)</option>${KINDS.map(k => `<option${ed && ed.kind === k ? ' selected' : ''}>${k}</option>`).join('')}</select></div>
+      </div>
+      <span class="lbl">메모 (뉘앙스, 쓰는 상황 등)</span><input type="text" id="tNote" value="${esc(ed ? ed.note : '')}" placeholder="예: 놀랄 때. 문장 끝이면 '실화냐'도 가능">
+      <div class="row" style="margin-top:10px"><button class="btn pri" id="tSave">${ed ? '고치기' : '추가'}</button>${ed ? '<button class="btn" id="tCancel">취소</button><button class="btn danger" id="tDel">삭제</button>' : ''}</div>
+    </div>
+    <details class="box"><summary>여러 개 한꺼번에 넣기</summary>
+      <p class="hint">한 줄에 하나씩 <b>원문 = 번역</b> 형식으로 적어요. 뒤에 <b># 메모</b>를 붙일 수 있어요.</p>
+      <textarea id="tBulk" class="jp" rows="6" placeholder="マジ = 진짜&#10;ヤバい = 미쳤다 # 좋을 때도 나쁠 때도&#10;先輩 = 선배"></textarea>
+      <div class="row" style="margin-top:8px"><button class="btn pri" id="tBulkAdd">모두 추가</button></div>
+    </details>
+    <input type="search" id="tQ" placeholder="용어 찾기" value="${esc(S.termQ)}" style="margin:4px 0 8px">
+    <div class="list">${list.length ? list.map(t => `<div class="item" data-t="${t.id}">
+      <div class="a"><span class="jp">${esc(t.src)}</span>${(t.alts || []).length ? ` <span class="m jp">(${esc(t.alts.join(', '))})</span>` : ''}<span class="arrow">→</span><b>${esc(t.tr)}</b>${t.note ? `<div class="m">${esc(t.note)}</div>` : ''}</div>
+      ${t.kind ? `<span class="k">${esc(t.kind)}</span>` : ''}</div>`).join('') : '<div class="empty">아직 용어가 없어요.</div>'}</div>`;
+}
+$('#tab-terms').addEventListener('click', async e => {
+  const sc = e.target.closest('[data-sc]');
+  if (sc) { S.termScope = sc.dataset.sc; S.editTerm = null; renderTerms(); return; }
+  const it = e.target.closest('[data-t]');
+  if (it) { S.editTerm = it.dataset.t; renderTerms(); $('#termForm').scrollIntoView({ block: 'nearest' }); $('#tTr').focus(); return; }
+  const id = e.target.id;
+  if (id === 'tSave') {
+    const src = $('#tSrc').value.trim(), tr = $('#tTr').value.trim();
+    if (!src || !tr) { toast('원문과 번역을 모두 적어 주세요'); return; }
+    const old = S.editTerm && S.terms.find(t => t.id === S.editTerm);
+    const t = { id: old ? old.id : uid(), workId: old ? old.workId : (S.termScope === 'common' ? COMMON : S.cur), src, tr,
+      alts: $('#tAlts').value.split(/[,、，]/).map(x => x.trim()).filter(Boolean), kind: $('#tKind').value, note: $('#tNote').value.trim() };
+    const dup = !old && S.terms.find(x => x.workId === t.workId && norm(x.src) === norm(src));
+    if (dup && !confirm(`'${dup.src} → ${dup.tr}'가 이미 있어요. 하나 더 넣을까요?`)) return;
+    await saveTerm(t); S.editTerm = null; renderTerms(); toast(old ? '고쳤어요' : '추가했어요');
+  } else if (id === 'tCancel') { S.editTerm = null; renderTerms(); }
+  else if (id === 'tDel') {
+    const t = S.terms.find(x => x.id === S.editTerm); if (!t || !confirm(`'${t.src}'를 지울까요?`)) return;
+    S.terms = S.terms.filter(x => x !== t); await DB.del('terms', t.id); S.editTerm = null; updCounts(); renderTerms();
+  } else if (id === 'tBulkAdd') {
+    const scopeId = S.termScope === 'common' ? COMMON : S.cur; const add = [];
+    for (const line of $('#tBulk').value.split('\n')) {
+      const m = line.match(/^\s*(.+?)\s*[=＝→]\s*(.+?)\s*(?:#\s*(.*))?$/); if (!m) continue;
+      add.push({ id: uid(), workId: scopeId, src: m[1], tr: m[2], alts: [], kind: '', note: (m[3] || '').trim() });
+    }
+    if (!add.length) { toast('"원문 = 번역" 형식으로 적어 주세요'); return; }
+    S.terms.push(...add); await DB.putMany('terms', add); updCounts(); renderTerms(); toast(`${add.length}개를 추가했어요`);
+  }
+});
+$('#tab-terms').addEventListener('input', e => {
+  if (e.target.id === 'tQ') { S.termQ = e.target.value; later('tq', () => { renderTerms(); const q = $('#tQ'); q.focus(); q.setSelectionRange(q.value.length, q.value.length); }, 250); }
+});
+
+/* ---------------- 캐릭터 ---------------- */
+function renderChars() {
+  const list = charsOf(S.cur);
+  $('#tab-chars').innerHTML = `
+    <div class="row" style="margin-bottom:6px"><h2 style="margin:0">캐릭터 말투</h2><span class="sp"></span><button class="btn pri" id="cAdd">＋ 캐릭터</button></div>
+    <p class="hint">이름은 번역 화면에서 자동으로 표시되고, 대사마다 말하는 사람을 고르면 아래 말투 메모와 그 캐릭터의 자주 쓰는 표현이 함께 떠요.</p>
+    ${list.length ? list.map(c => `<div class="char" data-c="${c.id}">
+      <div class="grid2">
+        <div><span class="lbl">이름 (원문)</span><input type="text" class="jp" data-k="name" value="${esc(c.name)}" placeholder="예: 坂本"></div>
+        <div><span class="lbl">이름 (번역)</span><input type="text" data-k="nameTr" value="${esc(c.nameTr)}" placeholder="예: 사카모토"></div>
+      </div>
+      <span class="lbl">이름의 다른 표기 (쉼표로 구분)</span><input type="text" class="jp" data-k="nameAlts" value="${esc((c.nameAlts || []).join(', '))}" placeholder="예: 坂本くん, サカモト">
+      <span class="lbl">말투 메모</span><textarea data-k="speech" rows="2" placeholder="예: 반말. 1인칭 俺→'나'. 문장 끝에 '~거든'을 자주 씀. 화나면 욕 섞임">${esc(c.speech)}</textarea>
+      <span class="lbl">자주 쓰는 표현 (한 줄에 원문 = 번역)</span><textarea data-k="phrases" class="jp" rows="2" placeholder="だぜ = ~다고&#10;しょうがねぇな = 어쩔 수 없지">${esc((c.phrases || []).map(p => p.src + ' = ' + p.tr).join('\n'))}</textarea>
+      <div class="row" style="margin-top:8px"><span class="m" style="color:var(--tx3);font-size:12px">${S.tm.filter(t => t.charId === c.id).length}개 대사 기록</span><span class="sp"></span><button class="btn sm danger" data-cdel>삭제</button></div>
+    </div>`).join('') : '<div class="empty">아직 캐릭터가 없어요.</div>'}`;
+}
+$('#tab-chars').addEventListener('click', async e => {
+  if (e.target.id === 'cAdd') {
+    const c = { id: uid(), workId: S.cur, name: '', nameTr: '', nameAlts: [], speech: '', phrases: [] };
+    S.chars.push(c); await DB.put('chars', c); updCounts(); renderChars();
+    const el = $(`.char[data-c="${c.id}"] input`); el && el.focus(); return;
+  }
+  if (e.target.closest('[data-cdel]')) {
+    const id = e.target.closest('.char').dataset.c, c = S.chars.find(x => x.id === id);
+    if (!confirm(`'${c.name || '이름 없음'}' 캐릭터를 지울까요? (대사 기록은 남아요)`)) return;
+    S.chars = S.chars.filter(x => x !== c); await DB.del('chars', id); updCounts(); renderChars();
+  }
+});
+$('#tab-chars').addEventListener('input', e => {
+  const k = e.target.dataset.k; if (!k) return;
+  const id = e.target.closest('.char').dataset.c, c = S.chars.find(x => x.id === id); if (!c) return;
+  const v = e.target.value;
+  if (k === 'nameAlts') c.nameAlts = v.split(/[,、，]/).map(x => x.trim()).filter(Boolean);
+  else if (k === 'phrases') c.phrases = v.split('\n').map(l => l.match(/^\s*(.+?)\s*[=＝→]\s*(.+?)\s*$/)).filter(Boolean).map(m => ({ src: m[1], tr: m[2] }));
+  else c[k] = v;
+  later('char' + id, () => DB.put('chars', c), 400);
+});
+
+/* ---------------- 번역 기록 ---------------- */
+function renderTm() {
+  const q = norm(S.tmQ);
+  const list = S.tm.filter(t => t.workId === S.cur && (!S.tmChar || t.charId === S.tmChar) && (!q || norm(t.src).includes(q) || norm(t.tr).includes(q)))
+    .sort((a, b) => (b.updated || 0) - (a.updated || 0));
+  const chars = charsOf(S.cur);
+  $('#tab-tm').innerHTML = `
+    <h2>번역 기록</h2>
+    <p class="hint">확정한 대사가 여기에 쌓여요. 새 대사를 넣으면 똑같은 문장은 자동으로 채우고, 비슷한 문장은 옆에 보여 줘요. 고칠 내용은 눌러서 바로 고칠 수 있어요.</p>
+    <div class="row" style="margin-bottom:8px">
+      <input type="search" id="mQ" placeholder="원문이나 번역으로 찾기" value="${esc(S.tmQ)}" style="flex:1;min-width:160px">
+      <select id="mChar" style="width:auto"><option value="">모든 캐릭터</option>${chars.map(c => `<option value="${c.id}"${c.id === S.tmChar ? ' selected' : ''}>${esc(c.name)}</option>`).join('')}</select>
+    </div>
+    <div class="list">${list.length ? list.slice(0, S.tmLimit).map(t => {
+      const c = t.charId && S.chars.find(x => x.id === t.charId);
+      return `<div class="item" data-m="${t.id}"><div class="a"><div class="jp">${esc(t.src)}</div>
+        <textarea class="mtr" rows="1" style="margin-top:4px">${esc(t.tr)}</textarea>
+        <div class="m">${c ? esc(c.name) + ' · ' : ''}${t.ep ? esc(t.ep) + ' · ' : ''}${new Date(t.updated || t.created).toLocaleDateString('ko-KR')}</div></div>
+        <button class="x" data-mdel title="지우기">✕</button></div>`;
+    }).join('') + (list.length > S.tmLimit ? `<div class="row" style="justify-content:center;padding:12px"><button class="btn" id="mMore">더 보기 (${list.length - S.tmLimit})</button></div>` : '')
+      : '<div class="empty">아직 기록이 없어요. 번역 화면에서 확정하면 쌓여요.</div>'}</div>`;
+}
+$('#tab-tm').addEventListener('input', e => {
+  if (e.target.id === 'mQ') { S.tmQ = e.target.value; later('mq', () => { renderTm(); const q = $('#mQ'); q.focus(); q.setSelectionRange(q.value.length, q.value.length); }, 250); }
+  if (e.target.classList.contains('mtr')) {
+    const t = S.tm.find(x => x.id === e.target.closest('[data-m]').dataset.m); if (!t) return;
+    t.tr = e.target.value; t.updated = Date.now(); later('tm' + t.id, () => DB.put('tm', cleanTm(t)), 500);
+  }
+});
+$('#tab-tm').addEventListener('change', e => { if (e.target.id === 'mChar') { S.tmChar = e.target.value; renderTm(); } });
+$('#tab-tm').addEventListener('click', async e => {
+  if (e.target.id === 'mMore') { S.tmLimit += 300; renderTm(); return; }
+  if (e.target.closest('[data-mdel]')) {
+    const id = e.target.closest('[data-m]').dataset.m; const t = S.tm.find(x => x.id === id);
+    if (!confirm(`이 기록을 지울까요?\n${t.src}\n→ ${t.tr}`)) return;
+    S.tm = S.tm.filter(x => x !== t); await DB.del('tm', id); updCounts(); renderTm();
+  }
+});
+
+/* ---------------- 설정·백업 ---------------- */
+function renderSet() {
+  const w = work();
+  const n = { terms: S.terms.filter(t => t.workId === S.cur).length, chars: charsOf(S.cur).length, tm: S.tm.filter(t => t.workId === S.cur).length };
+  $('#tab-set').innerHTML = `
+    <h2>작품</h2>
+    <div class="box">
+      <span class="lbl">작품 이름</span>
+      <div class="row"><input type="text" id="wName" value="${esc(w.name)}" style="flex:1"><button class="btn" id="wRename">이름 바꾸기</button></div>
+      <p class="hint" style="margin-top:10px">이 작품: 용어 ${n.terms}개 · 캐릭터 ${n.chars}명 · 번역 기록 ${n.tm}개 · 공통 용어 ${S.terms.filter(t => t.workId === COMMON).length}개</p>
+      <div class="row"><button class="btn" id="wNew">＋ 새 작품</button><button class="btn danger" id="wDel">이 작품 삭제</button></div>
+    </div>
+    <h2>찾기 설정</h2>
+    <div class="box"><label class="chk"><input type="checkbox" id="crossWork"${S.settings.crossWork ? ' checked' : ''}>비슷한 문장을 다른 작품의 번역 기록에서도 찾기</label></div>
+    <h2>백업</h2>
+    <div class="box">
+      <p class="hint">모든 데이터는 이 기기 안에만 저장돼요. 브라우저 데이터를 지우거나 기기를 바꾸면 사라지니, 가끔 백업 파일을 저장해서 구글 드라이브에 올려 두세요.</p>
+      <div class="row"><button class="btn pri" id="bOut">전체 백업 저장</button><button class="btn" id="bIn">백업 불러오기 (합치기)</button></div>
+    </div>`;
+}
+$('#tab-set').addEventListener('click', async e => {
+  const id = e.target.id;
+  if (id === 'wRename') { const w = work(); w.name = $('#wName').value.trim() || w.name; await DB.put('works', w); renderWorkSel(); toast('이름을 바꿨어요'); }
+  else if (id === 'wNew') newWork();
+  else if (id === 'wDel') {
+    const w = work();
+    if (S.works.length < 2) { toast('작품이 하나뿐이라 지울 수 없어요'); return; }
+    if (!confirm(`'${w.name}'의 용어·캐릭터·번역 기록을 모두 지울까요? 되돌릴 수 없어요.`)) return;
+    for (const t of S.terms.filter(x => x.workId === w.id)) await DB.del('terms', t.id);
+    for (const c of charsOf(w.id)) await DB.del('chars', c.id);
+    for (const t of S.tm.filter(x => x.workId === w.id)) await DB.del('tm', t.id);
+    await DB.del('drafts', w.id); await DB.del('works', w.id);
+    S.terms = S.terms.filter(x => x.workId !== w.id); S.chars = S.chars.filter(x => x.workId !== w.id); S.tm = S.tm.filter(x => x.workId !== w.id);
+    delete S.drafts[w.id]; S.works = S.works.filter(x => x !== w);
+    switchWork(S.works[0].id);
+  } else if (id === 'bOut') {
+    const data = { app: 'beonyeok-note', version: 1, saved: new Date().toISOString(), works: S.works, terms: S.terms, chars: S.chars, tm: S.tm.map(cleanTm), drafts: Object.values(S.drafts) };
+    download(JSON.stringify(data), `번역노트_백업_${new Date().toISOString().slice(0, 10)}.json`, 'application/json');
+    toast('백업 파일을 저장했어요');
+  } else if (id === 'bIn') $('#backupIn').click();
+});
+$('#tab-set').addEventListener('change', e => { if (e.target.id === 'crossWork') { S.settings.crossWork = e.target.checked; saveSettings(); } });
+$('#backupIn').addEventListener('change', async e => {
+  const f = e.target.files[0]; e.target.value = ''; if (!f) return;
+  try {
+    const d = JSON.parse(await f.text());
+    if (d.app !== 'beonyeok-note') throw new Error('번역 노트 백업 파일이 아니에요');
+    let n = 0;
+    const merge = async (store, arr, key = 'id') => {
+      const have = new Set(S[store].map(x => x[key])); const add = (arr || []).filter(x => !have.has(x[key]));
+      if (add.length) { S[store].push(...add); await DB.putMany(store, add); n += add.length; }
+    };
+    await merge('works', d.works); await merge('terms', d.terms); await merge('chars', d.chars); await merge('tm', d.tm);
+    for (const dr of d.drafts || []) if (!S.drafts[dr.workId] || !S.drafts[dr.workId].segs.length) { S.drafts[dr.workId] = dr; await DB.put('drafts', dr); }
+    renderWorkSel(); updCounts(); renderTab(); toast(`백업에서 ${n}개 항목을 합쳤어요`, 3000);
+  } catch (err) { toast('불러오지 못했어요: ' + err.message, 3500); }
+});
+
+/* ---------------- 작품·탭 ---------------- */
+async function newWork() {
+  const name = prompt('새 작품 이름', ''); if (name === null) { renderWorkSel(); return; }
+  const w = { id: uid(), name: name.trim() || '새 작품', created: Date.now() };
+  S.works.push(w); await DB.put('works', w); switchWork(w.id);
+}
+function renderWorkSel() {
+  $('#workSel').innerHTML = S.works.map(w => `<option value="${w.id}"${w.id === S.cur ? ' selected' : ''}>${esc(w.name)}</option>`).join('') + '<option value="__new">＋ 새 작품…</option>';
+}
+$('#workSel').addEventListener('change', e => { if (e.target.value === '__new') newWork(); else switchWork(e.target.value); });
+function switchWork(id) {
+  S.cur = id; S.editTerm = null; S.tmChar = ''; S.tmLimit = 150;
+  saveSettings(); renderWorkSel(); updCounts(); renderTab();
+}
+function updCounts() {
+  $('#cTerms').textContent = S.terms.filter(t => t.workId === S.cur || t.workId === COMMON).length || '';
+  $('#cChars').textContent = charsOf(S.cur).length || '';
+  $('#cTm').textContent = S.tm.filter(t => t.workId === S.cur).length || '';
+}
+function renderTab() {
+  ({ work: renderWork, terms: renderTerms, chars: renderChars, tm: renderTm, set: renderSet })[S.tab]();
+}
+$('nav.tabs').addEventListener('click', e => {
+  const b = e.target.closest('[data-tab]'); if (!b) return;
+  S.tab = b.dataset.tab;
+  $$('nav.tabs button').forEach(x => x.classList.toggle('on', x === b));
+  $$('main > section').forEach(s => { s.hidden = s.id !== 'tab-' + S.tab; });
+  renderTab(); window.scrollTo(0, 0);
+});
+
+(async function init() {
+  try {
+    await DB.open();
+    const [works, terms, chars, tm, drafts, meta] = await Promise.all([DB.all('works'), DB.all('terms'), DB.all('chars'), DB.all('tm'), DB.all('drafts'), DB.get('meta', 'settings')]);
+    Object.assign(S, { works, terms, chars, tm });
+    for (const d of drafts) S.drafts[d.workId] = d;
+    if (meta) { Object.assign(S.settings, meta.settings || {}); S.cur = meta.cur; }
+    if (!S.works.length) { const w = { id: uid(), name: '첫 작품', created: Date.now() }; S.works.push(w); await DB.put('works', w); }
+    if (!S.works.some(w => w.id === S.cur)) S.cur = S.works[0].id;
+    renderWorkSel(); updCounts(); renderTab();
+    if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
+  } catch (e) { console.error(e); toast('시작 중 문제가 생겼어요: ' + e.message, 5000); }
+  if ('serviceWorker' in navigator) {
+    const had = !!navigator.serviceWorker.controller;
+    navigator.serviceWorker.register('sw.js').catch(() => {});
+    let done = false;
+    navigator.serviceWorker.addEventListener('controllerchange', async () => { if (had && !done) { done = true; clearTimeout(timers.draft); if (S.cur) await DB.put('drafts', draft()); location.reload(); } });
+  }
+})();

@@ -1,0 +1,160 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#16181a">
+<title>번역 노트</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon-192.png">
+<link rel="apple-touch-icon" href="icon-192.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+KR:wght@400;500;700;900&family=Noto+Sans+JP:wght@400;500;700&display=swap">
+<style>
+:root{
+  --bg:#16181a; --bg2:#1e2124; --bg3:#272b2f; --line:#33383d; --tx:#eceef0; --tx2:#a3a9ae; --tx3:#6f767c;
+  --ac:#5fd3b8; --acbg:rgba(95,211,184,.13); --hl:rgba(255,201,77,.22); --hlb:#ffc94d; --danger:#ff6b6b; --ok:#5fd3b8;
+}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{margin:0;background:var(--bg);color:var(--tx);font:15px/1.55 "Noto Sans KR",system-ui,sans-serif}
+button,input,select,textarea{font:inherit;color:inherit}
+.jp{font-family:"Noto Sans JP","Noto Sans KR",sans-serif}
+
+header{position:sticky;top:0;z-index:10;background:var(--bg2);border-bottom:1px solid var(--line)}
+.bar{display:flex;align-items:center;gap:10px;padding:8px 14px;max-width:1100px;margin:0 auto}
+.brand{font-weight:900;font-size:17px;white-space:nowrap;display:flex;align-items:center;gap:8px}
+.brand i{width:22px;height:22px;border-radius:6px;background:var(--ac);display:inline-block;position:relative}
+.brand i:after{content:"";position:absolute;left:5px;top:6px;width:12px;height:8px;border-radius:5px;background:var(--bg)}
+#workSel{max-width:240px;background:var(--bg);border:1px solid var(--line);border-radius:9px;padding:6px 10px}
+.sp{flex:1}
+nav.tabs{display:flex;gap:2px;max-width:1100px;margin:0 auto;padding:0 10px;overflow-x:auto}
+nav.tabs button{border:0;background:none;color:var(--tx2);padding:10px 14px;font-weight:700;border-bottom:2px solid transparent;cursor:pointer;white-space:nowrap}
+nav.tabs button.on{color:var(--tx);border-bottom-color:var(--ac)}
+nav.tabs .cnt{font-size:11px;color:var(--tx3);margin-left:3px;font-weight:500}
+
+main{max-width:1100px;margin:0 auto;padding:16px 14px 120px}
+section[hidden]{display:none}
+h2{font-size:17px;margin:4px 0 12px}
+h3{font-size:14px;margin:18px 0 8px;color:var(--tx2)}
+.hint{color:var(--tx2);font-size:13px;margin:0 0 12px}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;height:36px;padding:0 13px;border-radius:9px;border:1px solid var(--line);background:var(--bg3);cursor:pointer;white-space:nowrap;font-size:14px}
+.btn:active{transform:translateY(1px)}
+.btn.pri{background:var(--ac);border-color:var(--ac);color:#06221b;font-weight:700}
+.btn.sm{height:30px;padding:0 10px;font-size:13px}
+.btn.ghost{background:transparent}
+.btn.danger{color:var(--danger)}
+.btn:disabled{opacity:.4}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+input[type=text],input[type=search],textarea,select{background:var(--bg);border:1px solid var(--line);border-radius:9px;padding:8px 10px;outline:none;width:100%}
+input:focus,textarea:focus,select:focus{border-color:var(--ac)}
+textarea{resize:vertical;line-height:1.55}
+.box{background:var(--bg2);border:1px solid var(--line);border-radius:12px;padding:14px;margin-bottom:12px}
+details.box summary{cursor:pointer;font-weight:700;color:var(--tx2)}
+details.box[open] summary{margin-bottom:10px}
+.grid2{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.lbl{font-size:12px;color:var(--tx3);margin:8px 0 4px;display:block}
+.chk{display:flex;gap:8px;align-items:center;font-size:14px;cursor:pointer;margin:6px 0}
+.chk input{width:18px;height:18px;accent-color:var(--ac)}
+
+/* 번역 카드 */
+.toolbar{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:12px}
+.toolbar .info{color:var(--tx2);font-size:13px}
+.seg{background:var(--bg2);border:1px solid var(--line);border-radius:12px;padding:12px 14px;margin-bottom:10px}
+.seg.done{border-left:4px solid var(--ok)}
+.seg .top{display:flex;align-items:center;gap:8px;margin-bottom:8px;flex-wrap:wrap}
+.seg .no{font-size:12px;font-weight:700;color:var(--tx2);background:var(--bg3);border-radius:6px;padding:1px 8px}
+.seg .state{font-size:12px;color:var(--ok)}
+.seg .state.tm{color:var(--hlb)}
+.seg select.who{width:auto;max-width:180px;padding:4px 8px;font-size:13px}
+.seg .src{font-size:19px;line-height:1.7;margin:2px 0 6px;user-select:text;-webkit-user-select:text;word-break:break-all}
+.seg .src mark{background:var(--hl);color:inherit;border-bottom:2px solid var(--hlb);border-radius:3px;padding:0 1px;cursor:pointer}
+.seg .src mark.name{background:rgba(95,211,184,.16);border-bottom-color:var(--ac)}
+.chips{display:flex;flex-wrap:wrap;gap:6px;margin:4px 0 8px}
+.chip{font-size:13px;background:var(--bg3);border:1px solid var(--line);border-radius:999px;padding:2px 10px;cursor:pointer}
+.chip b{font-weight:500;color:var(--hlb)}
+.chip.name b{color:var(--ac)}
+.chip small{color:var(--tx3);margin-left:4px}
+.termnote{font-size:13px;color:var(--tx2);background:var(--bg);border-radius:8px;padding:6px 10px;margin:0 0 8px}
+.speech{font-size:13px;color:var(--tx2);border-left:3px solid var(--ac);padding:2px 10px;margin:0 0 8px;white-space:pre-wrap}
+.sims{margin:0 0 8px}
+.sim{display:flex;gap:10px;align-items:flex-start;font-size:14px;padding:7px 10px;border-radius:9px;background:var(--bg);margin-bottom:5px}
+.sim .pct{font-size:12px;font-weight:700;color:var(--hlb);min-width:38px}
+.sim .pct.full{color:var(--ok)}
+.sim .t{flex:1;min-width:0}
+.sim .s{color:var(--tx2);font-size:13px}
+.sim .s ins{text-decoration:none;background:rgba(255,107,107,.22);color:#ffb3b3;border-radius:2px}
+.sim .who{font-size:11px;color:var(--tx3)}
+.seg textarea.tr{font-size:16px;min-height:52px}
+.seg .acts{display:flex;gap:6px;margin-top:8px;flex-wrap:wrap}
+.addterm{display:grid;grid-template-columns:1fr 1fr auto auto;gap:6px;margin-top:8px;align-items:center}
+.addterm select{width:auto}
+.empty{color:var(--tx3);text-align:center;padding:40px 10px}
+
+/* 목록 */
+.list .item{display:flex;gap:10px;align-items:flex-start;padding:10px 12px;border-bottom:1px solid var(--line);cursor:pointer}
+.list .item:hover{background:var(--bg2)}
+.list .item .a{flex:1;min-width:0}
+.list .item .k{font-size:11px;color:var(--tx3);border:1px solid var(--line);border-radius:6px;padding:0 6px;white-space:nowrap}
+.list .item .m{font-size:12px;color:var(--tx3)}
+.list .item .x{border:0;background:none;color:var(--tx3);font-size:18px;cursor:pointer;padding:0 4px}
+.arrow{color:var(--tx3);margin:0 6px}
+.seg2{display:flex;background:var(--bg);border:1px solid var(--line);border-radius:9px;padding:2px}
+.seg2 button{border:0;background:none;color:var(--tx2);padding:5px 12px;border-radius:7px;cursor:pointer;font-size:13px}
+.seg2 button.on{background:var(--bg3);color:var(--tx)}
+
+.char{background:var(--bg2);border:1px solid var(--line);border-radius:12px;padding:12px 14px;margin-bottom:10px}
+
+#toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);background:#0c0d0e;border:1px solid var(--line);padding:9px 16px;border-radius:20px;font-size:13px;opacity:0;transition:opacity .2s;pointer-events:none;z-index:50;max-width:90%}
+#toast.show{opacity:1}
+@media (max-width:640px){
+  .grid2{grid-template-columns:1fr}
+  .addterm{grid-template-columns:1fr 1fr}
+  .brand span{display:none}
+  .seg .src{font-size:17px}
+}
+</style>
+</head>
+<body>
+<header>
+  <div class="bar">
+    <div class="brand"><i></i><span>번역 노트</span></div>
+    <select id="workSel" title="작품"></select>
+    <div class="sp"></div>
+  </div>
+  <nav class="tabs">
+    <button data-tab="work" class="on">번역</button>
+    <button data-tab="terms">용어집 <span class="cnt" id="cTerms"></span></button>
+    <button data-tab="chars">캐릭터 <span class="cnt" id="cChars"></span></button>
+    <button data-tab="tm">번역 기록 <span class="cnt" id="cTm"></span></button>
+    <button data-tab="set">설정·백업</button>
+  </nav>
+</header>
+
+<main>
+  <section id="tab-work">
+    <details class="box" id="inBox">
+      <summary>원문 넣기</summary>
+      <p class="hint">한 줄이 한 대사가 돼요. 역식 앱에서 저장한 <b>원문 TXT</b>나 <b>원문+번역 대조 TXT</b>를 불러오면 쪽·번호가 그대로 유지돼서, 번역을 다시 역식 앱으로 보낼 수 있어요.</p>
+      <textarea id="srcIn" class="jp" rows="5" placeholder="원문을 붙여 넣으세요"></textarea>
+      <div class="row" style="margin-top:8px">
+        <button class="btn pri" id="addSrc">목록에 추가</button>
+        <label class="btn">TXT 불러오기<input type="file" id="txtIn" hidden></label>
+        <span class="sp"></span>
+        <input type="text" id="epIn" placeholder="화 (예: 12화)" style="width:140px">
+      </div>
+    </details>
+    <div class="toolbar" id="workBar"></div>
+    <div id="segs"></div>
+  </section>
+
+  <section id="tab-terms" hidden></section>
+  <section id="tab-chars" hidden></section>
+  <section id="tab-tm" hidden></section>
+  <section id="tab-set" hidden></section>
+</main>
+<div id="toast"></div>
+<input type="file" id="backupIn" hidden>
+<script src="app.js"></script>
+</body>
+</html>
