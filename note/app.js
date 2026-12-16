@@ -250,8 +250,9 @@ function renderWork() {
     $('#segs').innerHTML = `<div class="empty">위의 <b>원문 넣기</b>를 열어 대사를 붙여 넣거나 TXT를 불러오세요.<br>용어집과 번역 기록이 쌓일수록 옆에서 더 많이 도와줘요.</div>`;
     $('#inBox').open = true; return;
   }
-  // 최근에 넣은 묶음이 위로, 한 묶음 안에서는 원래 순서대로
-  const order = segs.map((s, i) => [s, i]).sort((a, b) => (b[0].batch || 0) - (a[0].batch || 0) || a[1] - b[1]);
+  // 최근에 넣은 묶음이 위로, 한 묶음 안에서는 원래 순서대로.
+  // 이 기능 전에 넣은 줄(묶음 정보 없음)은 나중에 넣은 줄이 위로 오게 뒤집어서 맨 아래에
+  const order = segs.map((s, i) => [s, i]).sort((a, b) => (b[0].batch || 0) - (a[0].batch || 0) || (a[0].batch ? a[1] - b[1] : b[1] - a[1]));
   $('#segs').innerHTML = order.map(([s, i]) => segHtml(s, i)).join('');
 }
 const PARTICLES = [['から', '~부터 / ~니까'], ['まで', '~까지'], ['より', '~보다'], ['しか', '~밖에'], ['だけ', '~만'], ['ばかり', '~만 / ~뿐'], ['ほど', '~정도'],
