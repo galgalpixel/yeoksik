@@ -254,16 +254,34 @@ function renderWork() {
   const order = segs.map((s, i) => [s, i]).sort((a, b) => (b[0].batch || 0) - (a[0].batch || 0) || a[1] - b[1]);
   $('#segs').innerHTML = order.map(([s, i]) => segHtml(s, i)).join('');
 }
+const PARTICLES = [['から', '~부터 / ~니까'], ['まで', '~까지'], ['より', '~보다'], ['しか', '~밖에'], ['だけ', '~만'], ['ばかり', '~만 / ~뿐'], ['ほど', '~정도'],
+  ['くらい', '~정도'], ['ぐらい', '~정도'], ['など', '~등'], ['なんか', '~같은 거'], ['なんて', '~따위 / ~라니'], ['って', '~라고 / ~란'], ['じゃん', '~잖아'],
+  ['けど', '~지만'], ['のに', '~는데도'], ['ので', '~니까'], ['こそ', '~야말로'], ['でも', '~라도'], ['とか', '~라든가'],
+  ['に', '~에 / ~에게 / ~로(변화)'], ['を', '~을/를'], ['は', '~은/는'], ['が', '~이/가'], ['の', '~의'], ['で', '~에서 / ~로'], ['と', '~와/과 / ~라고'],
+  ['も', '~도'], ['へ', '~로 / ~에'], ['や', '~랑'], ['よ', '~야 / ~요 (강조)'], ['ね', '~네 / ~지?'], ['な', '~군 / ~마(금지)'], ['か', '~까?'], ['ぞ', '~다 (강조)'],
+  ['ぜ', '~다 / ~자 (강조)'], ['わ', '~네 / ~거든'], ['さ', '~말이야']];
+function particleAt(text, i) {
+  for (const [p, m] of PARTICLES) if (text.startsWith(p, i)) return { p, m };
+  return null;
+}
+function srcHtml(text, hits, tap) {
+  const N = text.length, mk = new Int16Array(N).fill(-1), tp = new Uint8Array(N);
+  hits.forEach((h, k) => { for (let i = h.s; i < h.e; i++) mk[i] = k; });
+  if (tap) { for (let i = tap.s; i < tap.e; i++) tp[i] = 1; for (let i = tap.ps || 0; i < (tap.pe || 0); i++) tp[i] = 2; }
+  let out = '', i = 0;
+  while (i < N) {
+    let j = i + 1; while (j < N && mk[j] === mk[i] && tp[j] === tp[i]) j++;
+    let seg = esc(text.slice(i, j));
+    if (tp[i] === 1) seg = `<span class="tw">${seg}</span>`; else if (tp[i] === 2) seg = `<span class="tp">${seg}</span>`;
+    if (mk[i] >= 0) seg = `<mark class="${hits[mk[i]].info.type === 'name' ? 'name' : ''}" data-h="${mk[i]}">${seg}</mark>`;
+    out += seg; i = j;
+  }
+  return out;
+}
 function segHtml(s, i) {
   const chars = charsOf(S.cur);
   const hits = findTerms(s.src, patternsFor(S.cur, s.charId));
-  let src = '', p = 0;
-  hits.forEach((h, k) => {
-    src += esc(s.src.slice(p, h.s));
-    src += `<mark class="${h.info.type === 'name' ? 'name' : ''}" data-h="${k}">${esc(s.src.slice(h.s, h.e))}</mark>`;
-    p = h.e;
-  });
-  src += esc(s.src.slice(p));
+  const src = srcHtml(s.src, hits);
   const seen = new Set(), chips = [];
   hits.forEach((h, k) => {
     const key = h.info.type + h.info.id + (h.info.why ? s.src.slice(h.s, h.e) : ''); if (seen.has(key)) return; seen.add(key);
@@ -399,6 +417,11 @@ async function showLook(card, s, off, termHit) {
   }
   if (seq !== lookSeq) return;
   const surf = groups[0] ? groups[0].surf : s.src.slice(off, off + 1);
+  // 누른 낱말과 뒤에 붙은 조사를 원문에서 따로 표시
+  const ws = h ? h.s : off, we = groups[0] ? ws + groups[0].len : (h ? h.e : off + 1);
+  const part = groups[0] ? particleAt(s.src, we) : null;
+  const srcEl = $('.src', card);
+  if (srcEl) srcEl.innerHTML = srcHtml(s.src, hits, { s: ws, e: we, ps: we, pe: part ? we + part.p.length : 0 });
   const ents = groups.map((g, k) => {
     const f = g.forms[0];
     const others = g.forms.slice(1, 4).map(x => x.word + (x.read && x.read !== f.read ? '【' + x.read + '】' : '')).join(', ');
@@ -408,7 +431,7 @@ async function showLook(card, s, off, termHit) {
       <div class="mean">${meanHtml(g.glosses)}</div>
       <div class="ea"><button class="btn sm" data-naver="${esc(f.word)}">네이버</button><button class="btn sm" data-toterm="${esc(g.base || g.surf)}">용어집에 넣기</button></div></div>`;
   }).join('');
-  box.innerHTML = gl + `<div class="lh"><b class="jp">「${esc(surf)}」</b><span class="sp"></span>
+  box.innerHTML = gl + `<div class="lh"><b class="jp">「${esc(surf)}」</b>${part ? `<span class="pt"><span class="jp">＋${esc(part.p)}</span> 조사 · ${esc(part.m)}</span>` : ''}<span class="sp"></span>
       <button class="btn sm" data-naver="${esc(surf)}">네이버에서 찾기</button><button class="btn sm ghost" data-a="closelook">닫기</button></div>
     ${ents || '<div class="hint" style="margin:0">사전에 없는 말이에요. 속어·신조어라면 네이버에서 찾아보고 용어집에 넣어 두세요.</div>'}
     <div class="foot">뜻은 영어로 나와요 · 사전 데이터: <a href="https://www.edrdg.org/edrdg/licence.html" target="_blank" rel="noopener">JMdict/EDICT (EDRDG, CC BY-SA 4.0)</a></div>`;
@@ -424,7 +447,7 @@ $('#segs').addEventListener('click', e => {
     $('[data-a="addterm"]', card).click();
     return;
   }
-  if (e.target.closest('[data-a="closelook"]')) { const l = e.target.closest('.look'); l.hidden = true; l.innerHTML = ''; }
+  if (e.target.closest('[data-a="closelook"]')) { const l = e.target.closest('.look'); l.hidden = true; l.innerHTML = ''; const sg = segOf(l); if (sg) rerenderSeg(sg.id); }
 });
 
 function renderBar() {

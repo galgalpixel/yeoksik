@@ -99,7 +99,7 @@ const Dict = (() => {
       const cur = out[k];
       if (cur.why.length >= 4) continue;
       for (const [i, o, ti, to, why] of R) {
-        if (!(cur.t & ti)) continue;
+        if (ti === ALL ? cur.t !== ALL : !(cur.t & ti)) continue; // 맨 끝 어미 규칙은 원래 낱말에만 (まみれに→まみれぬ→まみれる 같은 엉뚱한 연결 막기)
         if (i ? !cur.w.endsWith(i) : cur.why.length) continue; // 어미 없는 규칙(연용형)은 맨 처음에만
         const base = (i ? cur.w.slice(0, -i.length) : cur.w) + o;
         if (!base || base.length > cur.w.length + 3) continue;
