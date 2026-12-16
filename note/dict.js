@@ -127,6 +127,8 @@ const Dict = (() => {
 
   async function lookup(text, max = 6) {
     text = text.slice(0, 14);
+    const sp = text.search(/\s/); if (sp >= 0) text = text.slice(0, sp); // 띄어쓰기는 낱말 경계
+    if (!text) return [];
     const cands = [];
     for (let len = Math.min(text.length, 14); len >= 1; len--) {
       const sub = text.slice(0, len);

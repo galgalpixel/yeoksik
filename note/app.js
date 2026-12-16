@@ -67,11 +67,12 @@ function normChar(c) {
   let n = c.normalize('NFKC').toLowerCase();
   return n.replace(/[ァ-ヶ]/g, ch => String.fromCharCode(ch.charCodeAt(0) - 0x60));
 }
-function normMap(s) {
+function normMap(s, keepSpace) {
   let out = ''; const map = []; let pos = 0;
   for (const c of s) {
     const n = normChar(c);
-    if (!/^\s+$/.test(n)) for (const k of n) { out += k; map.push(pos); }
+    if (/^\s+$/.test(n)) { if (keepSpace) { out += ' '; map.push(pos); } } // 띄어쓰기는 낱말 경계로 남김
+    else for (const k of n) { out += k; map.push(pos); }
     pos += c.length;
   }
   map.push(pos);
@@ -106,7 +107,7 @@ function whyText(w) {
   return a.join(' · ');
 }
 function findTerms(src, pats) {
-  const { n, map } = normMap(src);
+  const { n, map } = normMap(src, true);
   const hits = [];
   for (const p of pats) {
     let i = n.indexOf(p.k);
@@ -124,6 +125,7 @@ function findTerms(src, pats) {
       while (i >= 0) {
         for (let len = Math.min(n.length - i, st.length + 10); len > st.length; len--) {
           const sub = n.slice(i, i + len);
+          if (sub.includes(' ')) continue;
           if (sub === k) break;
           const d = Dict.deinflect(sub).find(x => x.why.length && x.w === k);
           if (d) { hits.push({ s: i, e: i + len, info: Object.assign({}, p.info, { why: d.why }) }); break; }
@@ -134,7 +136,12 @@ function findTerms(src, pats) {
   }
   hits.sort((a, b) => a.s - b.s || (b.e - b.s) - (a.e - a.s));
   const out = []; let end = -1;
-  for (const h of hits) if (h.s >= end) { out.push({ s: map[h.s], e: map[h.e], info: h.info }); end = h.e; }
+  for (const h of hits) {
+    if (h.s < end) continue;
+    const os = map[h.s], oe = map[h.e];
+    if (/\s/.test(src.slice(os, oe))) continue; // 띄어쓰기를 넘어서는 건 한 낱말로 보지 않음
+    out.push({ s: os, e: oe, info: h.info }); end = h.e;
+  }
   return out;
 }
 
@@ -502,6 +509,20 @@ async function particleAfter(src, we) {
   try { const nx = await Dict.lookup(src.slice(we), 1); if (nx[0] && nx[0].len > cand.p.length) return null; } catch (e) {}
   return cand;
 }
+/* 직접 정한 낱말 범위 (작품별) */
+const units = () => (work().units ||= []);
+function unitAt(src, off) {
+  const { n, map } = normMap(src, true); let best = null;
+  for (const u of units()) {
+    let i = n.indexOf(u);
+    while (i >= 0) {
+      const os = map[i], oe = map[i + u.length];
+      if (off >= os && off < oe && !/\s/.test(src.slice(os, oe)) && (!best || oe - os > best.e - best.s)) best = { s: os, e: oe, u };
+      i = n.indexOf(u, i + 1);
+    }
+  }
+  return best;
+}
 async function showLook(card, s, off, termHit, range) {
   const box = $('.look', card); if (!box) return;
   const text = s.src.slice(off);
@@ -509,6 +530,9 @@ async function showLook(card, s, off, termHit, range) {
   const hits = findTerms(s.src, patternsFor(S.cur, s.charId));
   // 내 용어집에 있는 말(활용형 포함)이면 그 낱말 단위를 그대로 씀
   let h = termHit || hits.find(x => off >= x.s && off < x.e);
+  let unit = null;
+  if (!range && !termHit) { unit = unitAt(s.src, off); if (unit) range = { s: unit.s, e: unit.e }; } // 직접 확정한 범위가 가장 우선
+  else if (range) unit = units().includes(norm(s.src.slice(range.s, range.e))) ? range : null;
   if (range && h && (h.s !== range.s || h.e !== range.e)) h = null;
   const mine = h ? myEntHtml(h, s.src) : '';
   const seq = ++lookSeq;
@@ -561,7 +585,8 @@ async function showLook(card, s, off, termHit, range) {
     <div class="rng"><span>범위 조절</span>
       <button class="btn sm" data-rg="s-" title="앞으로 한 글자 늘리기">◀ 앞</button><button class="btn sm" data-rg="s+" title="앞에서 한 글자 줄이기">앞 ▶</button>
       <span class="jp rsurf">${esc(surf)}</span>
-      <button class="btn sm" data-rg="e-" title="뒤에서 한 글자 줄이기">◀ 뒤</button><button class="btn sm" data-rg="e+" title="뒤로 한 글자 늘리기">뒤 ▶</button></div>
+      <button class="btn sm" data-rg="e-" title="뒤에서 한 글자 줄이기">◀ 뒤</button><button class="btn sm" data-rg="e+" title="뒤로 한 글자 늘리기">뒤 ▶</button>
+      ${unit ? '<span class="fixed">✓ 확정한 범위</span><button class="btn sm ghost" data-rg="unset">확정 풀기</button>' : '<button class="btn sm pri" data-rg="ok">이 범위로 확정</button>'}</div>
     ${mine}${ents || none}
     ${ents ? '<div class="foot">사전 뜻은 영어로 나와요 · 사전 데이터: <a href="https://www.edrdg.org/edrdg/licence.html" target="_blank" rel="noopener">JMdict/EDICT (EDRDG, CC BY-SA 4.0)</a></div>' : ''}`;
 }
@@ -580,6 +605,14 @@ $('#segs').addEventListener('click', e => {
   if (rg) {
     const box = rg.closest('.look'), card = rg.closest('.seg'), sg = segOf(rg); if (!sg) return;
     let ws = +box.dataset.ws, we = +box.dataset.we; const n = sg.src.length, k = rg.dataset.rg;
+    if (k === 'ok' || k === 'unset') {
+      const w = work(), key = norm(sg.src.slice(ws, we)); if (!key) return;
+      if (k === 'ok') { if (!units().includes(key)) units().push(key); toast(`앞으로 「${sg.src.slice(ws, we)}」는 한 낱말로 끊어 읽을게요`, 3000); }
+      else { w.units = units().filter(x => x !== key); toast('확정을 풀었어요'); }
+      DB.put('works', w);
+      showLook(card, sg, ws, null, { s: ws, e: we });
+      return;
+    }
     const step = (i, d) => { i += d; if (d < 0 && /[\udc00-\udfff]/.test(sg.src[i] || '')) i--; if (d > 0 && /[\udc00-\udfff]/.test(sg.src[i] || '')) i++; return i; };
     if (k === 's-' && ws > 0) ws = step(ws, -1);
     if (k === 's+' && ws < we - 1) ws = step(ws, 1);
@@ -732,10 +765,15 @@ function renderTerms() {
       <textarea id="tBulk" class="jp" rows="6" placeholder="マジ = 진짜&#10;ヤバい = 미쳤다 # 좋을 때도 나쁠 때도&#10;先輩 = 선배"></textarea>
       <div class="row" style="margin-top:8px"><button class="btn pri" id="tBulkAdd">모두 추가</button></div>
     </details>
+    ${S.termScope === 'work' && units().length ? `<details class="box"><summary>직접 확정한 낱말 범위 (${units().length})</summary>
+      <p class="hint">사전 창의 <b>이 범위로 확정</b>으로 정한 낱말이에요. 이 작품에서 이 말이 나오면 이 범위로 끊어 읽어요.</p>
+      <div class="chips">${units().map(u => `<span class="chip jp">${esc(u)} <button class="x" data-unitdel="${esc(u)}" style="border:0;background:none;color:var(--tx3);cursor:pointer">✕</button></span>`).join('')}</div></details>` : ''}
     <input type="search" id="tQ" placeholder="원문·번역(한국어)·메모로 찾기" value="${esc(S.termQ)}" style="margin:4px 0 8px">
     <div class="list" id="termList">${termListHtml()}</div>`;
 }
 $('#tab-terms').addEventListener('click', async e => {
+  const ud = e.target.closest('[data-unitdel]');
+  if (ud) { const w = work(); w.units = units().filter(x => x !== ud.dataset.unitdel); await DB.put('works', w); renderTerms(); return; }
   const sc = e.target.closest('[data-sc]');
   if (sc) { S.termScope = sc.dataset.sc; S.editTerm = null; renderTerms(); return; }
   const it = e.target.closest('[data-t]');
