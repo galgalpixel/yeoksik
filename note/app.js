@@ -134,7 +134,9 @@ function findTerms(src, pats) {
       }
     }
   }
-  hits.sort((a, b) => a.s - b.s || (b.e - b.s) - (a.e - a.s));
+  // 같은 자리·같은 길이면 덜 활용된 쪽(なれた: なれる 과거 > なる 가능·과거)
+  const steps = h => (h.info.why ? h.info.why.length : 0);
+  hits.sort((a, b) => a.s - b.s || (b.e - b.s) - (a.e - a.s) || steps(a) - steps(b));
   const out = []; let end = -1;
   for (const h of hits) {
     if (h.s < end) continue;
@@ -754,6 +756,21 @@ async function saveTerm(t) {
   const i = S.terms.findIndex(x => x.id === t.id);
   if (i >= 0) S.terms[i] = t; else S.terms.push(t);
   await DB.put('terms', t); updCounts();
+  addReading(t);
+}
+/* 한자로 넣은 용어에 사전 읽기를 '다른 표기'로 자동 추가 (慣れる → なれる) */
+const HAS_KANJI = /[\u3400-\u9fff々]/;
+async function addReading(t, quiet) {
+  if (!HAS_KANJI.test(t.src) || t.autoRead) return false;
+  let rs = [];
+  try { rs = await Dict.readings(t.src); } catch (e) { return false; } // 오프라인이면 다음에
+  t.autoRead = true;
+  const have = new Set([norm(t.src), ...(t.alts || []).map(norm)]);
+  const add = rs.filter(r => !have.has(norm(r)));
+  if (add.length) { t.alts = [...(t.alts || []), ...add]; if (!quiet) toast(`'${t.src}'의 읽기 ${add.join(', ')}도 찾게 했어요`); }
+  await DB.put('terms', t);
+  if (add.length && S.tab === 'work') renderWork();
+  return add.length > 0;
 }
 function termListHtml() {
   const scopeId = S.termScope === 'common' ? COMMON : S.cur;
@@ -823,6 +840,8 @@ $('#tab-terms').addEventListener('click', async e => {
     }
     if (!add.length) { toast('"원문 = 번역" 형식으로 적어 주세요'); return; }
     S.terms.push(...add); await DB.putMany('terms', add); updCounts(); renderTerms(); toast(`${add.length}개를 추가했어요`);
+    let n = 0; for (const t of add) if (await addReading(t, true)) n++;
+    if (n) { renderTerms(); toast(`${add.length}개를 추가했어요 · 한자 용어 ${n}개는 읽기(가나)로 써도 찾게 했어요`, 3500); }
   }
 });
 $('#tab-terms').addEventListener('input', e => {
@@ -1033,6 +1052,8 @@ $('nav.tabs').addEventListener('click', e => {
     if (!S.works.length) { const w = { id: uid(), name: '첫 작품', created: Date.now() }; S.works.push(w); await DB.put('works', w); }
     if (!S.works.some(w => w.id === S.cur)) S.cur = S.works[0].id;
     renderWorkSel(); updCounts(); renderTab();
+    // 예전에 한자로 넣은 용어에도 읽기 채워 넣기 (조용히)
+    (async () => { let n = 0; for (const t of S.terms) if (await addReading(t, true)) n++; if (n) toast(`한자 용어 ${n}개를 읽기(가나)로 써도 찾게 했어요`, 3000); })();
     if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
   } catch (e) { console.error(e); toast('시작 중 문제가 생겼어요: ' + e.message, 5000); }
   if ('serviceWorker' in navigator) {

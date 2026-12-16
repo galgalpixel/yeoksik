@@ -180,6 +180,14 @@ const Dict = (() => {
     for (let i = 0; i < SHARDS; i++) if (await c.match(new URL(file(i), location.href).href)) n++;
     return n;
   }
+  // 한자 낱말의 읽기 (용어집에 한자로 넣은 말을 가나로 써도 찾게)
+  async function readings(word) {
+    const k = key(word); if (!k) return [];
+    const idx = await loadShard(shardOf(k));
+    const lines = (idx.get(k) || []).map(parse).filter(e => e.word === word && e.read);
+    const common = lines.filter(e => e.common);
+    return [...new Set((common.length ? common : lines).map(e => e.read))];
+  }
   const naver = w => 'https://ja.dict.naver.com/#/search?query=' + encodeURIComponent(w);
-  return { lookup, downloadAll, deinflect, cachedCount, naver, SHARDS };
+  return { lookup, downloadAll, deinflect, cachedCount, readings, naver, SHARDS };
 })();
