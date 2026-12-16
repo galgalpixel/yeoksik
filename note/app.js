@@ -211,7 +211,7 @@ function parseText(text) {
 function addSegs(list) {
   const d = draft(); let auto = 0; const batch = Date.now();
   for (const x of list) {
-    const seg = { id: uid(), src: x.src.trim(), tr: x.tr || '', charId: '', done: false, from: '', meta: x.meta || null, batch };
+    const seg = { id: uid(), src: x.src.trim(), tr: x.tr || '', charId: '', done: false, from: '', meta: x.meta || null, batch, folderId: (view() !== 'all' && view() !== 'none') ? view() : '' };
     if (!seg.tr) {
       const best = similar(seg.src, '', S.cur, 1)[0];
       if (best && best.sc === 1) { seg.tr = best.e.tr; seg.charId = best.e.charId || ''; seg.from = 'tm'; auto++; }
@@ -235,24 +235,55 @@ $('#txtIn').addEventListener('change', async e => {
 $('#epIn').addEventListener('input', e => { draft().ep = e.target.value; saveDraft(); });
 
 /* ---------------- 번역 화면 ---------------- */
+/* ---------------- 폴더 ---------------- */
+const view = () => { const d = draft(); d.folders ||= []; if (!d.view || (d.view !== 'all' && d.view !== 'none' && !d.folders.some(f => f.id === d.view))) d.view = 'all'; return d.view; };
+const inView = s => { const v = view(); return v === 'all' || (v === 'none' ? !s.folderId : s.folderId === v); };
+const visibleSegs = () => draft().segs.filter(inView);
+const selected = new Set(); let selMode = false;
+function newFolder(name) {
+  const f = { id: uid(), name: name.trim() || '새 폴더' }; draft().folders.push(f); saveDraft(); return f;
+}
+function folderBar() {
+  const d = draft(), v = view();
+  const cnt = id => d.segs.filter(x => (id === 'all' ? true : id === 'none' ? !x.folderId : x.folderId === id)).length;
+  const chip = (id, label) => `<button class="fchip${v === id ? ' on' : ''}" data-fv="${id}">${label} <small>${cnt(id)}</small></button>`;
+  const cur = d.folders.find(f => f.id === v);
+  return `<div class="folders">${chip('all', '전체')}${chip('none', '폴더 없음')}${d.folders.map(f => chip(f.id, '📁 ' + esc(f.name))).join('')}
+    <button class="fchip add" data-fa="new">＋ 새 폴더</button>
+    ${cur ? `<span class="sp"></span><button class="btn sm ghost" data-fa="rename">이름 바꾸기</button><button class="btn sm ghost danger" data-fa="del">폴더 삭제</button>` : ''}</div>`;
+}
+function selBar() {
+  const d = draft();
+  return `<div class="selbar"><b>${selected.size}줄 선택</b>
+    <button class="btn sm" data-sel="all">보이는 줄 모두 선택</button><button class="btn sm" data-sel="none">선택 해제</button>
+    <span class="sp"></span>
+    <select id="moveTo" style="width:auto"><option value="">폴더로 옮기기…</option><option value="__none">폴더 없음</option>${d.folders.map(f => `<option value="${f.id}">📁 ${esc(f.name)}</option>`).join('')}<option value="__new">＋ 새 폴더 만들어 옮기기</option></select>
+    <button class="btn sm danger" data-sel="del">지우기</button>
+    <button class="btn sm pri" data-sel="done">선택 끝</button></div>`;
+}
+
 function segLabel(s, i) { return s.meta && s.meta.page != null ? `${s.meta.page}쪽-${s.meta.n}` : `#${i + 1}`; }
 function renderWork() {
-  const d = draft(), segs = d.segs;
+  const d = draft(); view();
   $('#epIn').value = d.ep || '';
+  const segs = visibleSegs();
   const done = segs.filter(s => s.done).length;
-  $('#workBar').innerHTML = segs.length ? `
-    <span class="info">${segs.length}줄 · 확정 ${done}줄</span><span class="sp"></span>
+  for (const id of [...selected]) if (!d.segs.some(x => x.id === id)) selected.delete(id);
+  $('#workBar').innerHTML = (d.segs.length || d.folders.length ? folderBar() : '') + (segs.length ? `
+    <div class="row" style="width:100%"><span class="info">${segs.length}줄 · 확정 ${done}줄</span><span class="sp"></span>
+    <button class="btn sm${selMode ? ' pri' : ''}" data-w="select">${selMode ? '선택 중' : '여러 줄 선택'}</button>
     <button class="btn sm" data-w="confirmAll">번역 있는 줄 모두 확정</button>
     <button class="btn sm" data-w="exportTr">역식용 번역 TXT</button>
     <button class="btn sm" data-w="exportBoth">원문+번역 TXT</button>
-    <button class="btn sm ghost danger" data-w="clear">목록 비우기</button>` : '';
+    <button class="btn sm ghost danger" data-w="clear">${view() === 'all' ? '목록 비우기' : '이 폴더 줄 지우기'}</button></div>` : '') + (selMode ? selBar() : '');
   if (!segs.length) {
+    if (d.segs.length) { $('#segs').innerHTML = `<div class="empty">이 폴더에는 아직 대사가 없어요.<br>위의 <b>여러 줄 선택</b>으로 다른 줄을 옮겨 오거나, 이 폴더를 연 채로 원문을 넣으면 바로 여기에 들어가요.</div>`; return; }
     $('#segs').innerHTML = `<div class="empty">위의 <b>원문 넣기</b>를 열어 대사를 붙여 넣거나 TXT를 불러오세요.<br>용어집과 번역 기록이 쌓일수록 옆에서 더 많이 도와줘요.</div>`;
     $('#inBox').open = true; return;
   }
   // 최근에 넣은 묶음이 위로, 한 묶음 안에서는 원래 순서대로.
   // 이 기능 전에 넣은 줄(묶음 정보 없음)은 나중에 넣은 줄이 위로 오게 뒤집어서 맨 아래에
-  const order = segs.map((s, i) => [s, i]).sort((a, b) => (b[0].batch || 0) - (a[0].batch || 0) || (a[0].batch ? a[1] - b[1] : b[1] - a[1]));
+  const order = d.segs.map((s, i) => [s, i]).filter(([s]) => inView(s)).sort((a, b) => (b[0].batch || 0) - (a[0].batch || 0) || (a[0].batch ? a[1] - b[1] : b[1] - a[1]));
   $('#segs').innerHTML = order.map(([s, i]) => segHtml(s, i)).join('');
   fillYomi();
 }
@@ -311,8 +342,9 @@ function segHtml(s, i) {
       <div class="who">${who ? esc(who.name) + ' · ' : ''}${e.ep ? esc(e.ep) + ' · ' : ''}${e.workId !== S.cur ? esc((S.works.find(w => w.id === e.workId) || {}).name || '') : ''}</div></div>
       <button class="btn sm" data-a="use" data-tm="${e.id}">적용</button></div>`;
   }).join('');
-  return `<div class="seg ${s.done ? 'done' : ''}" data-id="${s.id}">
-    <div class="top"><span class="no">${segLabel(s, i)}</span>
+  return `<div class="seg ${s.done ? 'done' : ''}${selMode && selected.has(s.id) ? ' picked' : ''}" data-id="${s.id}">
+    <div class="top">${selMode ? `<input type="checkbox" class="pick" ${selected.has(s.id) ? 'checked' : ''}>` : ''}<span class="no">${segLabel(s, i)}</span>
+      ${view() === 'all' && s.folderId ? `<span class="ftag">📁 ${esc((draft().folders.find(f => f.id === s.folderId) || {}).name || '')}</span>` : ''}
       <select class="who" data-a="who"><option value="">말하는 사람</option>${chars.map(c => `<option value="${c.id}"${c.id === s.charId ? ' selected' : ''}>${esc(c.name)}${c.nameTr ? ' (' + esc(c.nameTr) + ')' : ''}</option>`).join('')}</select>
       ${s.done ? '<span class="state">✓ 확정</span>' : s.from === 'tm' ? '<span class="state tm">예전 번역에서 채움</span>' : ''}
       <span class="sp"></span>
@@ -351,11 +383,22 @@ $('#segs').addEventListener('input', e => {
   saveDraft();
 });
 $('#segs').addEventListener('change', e => {
+  if (e.target.classList.contains('pick')) {
+    const s = segOf(e.target); if (!s) return;
+    if (e.target.checked) selected.add(s.id); else selected.delete(s.id);
+    e.target.closest('.seg').classList.toggle('picked', e.target.checked);
+    const b = $('.selbar b'); if (b) b.textContent = `${selected.size}줄 선택`;
+    return;
+  }
   if (e.target.dataset.a !== 'who') return;
   const s = segOf(e.target); if (!s) return;
   s.charId = e.target.value; saveDraft(); rerenderSeg(s.id);
 });
 $('#segs').addEventListener('click', async e => {
+  if (selMode && !e.target.closest('textarea, select, button, input')) {
+    const card = e.target.closest('.seg'); if (!card) return;
+    const cb = $('.pick', card); cb.checked = !cb.checked; cb.dispatchEvent(new Event('change', { bubbles: true })); return;
+  }
   const chip = e.target.closest('.chip[data-h]');
   if (chip) { const s = segOf(chip); const h = findTerms(s.src, patternsFor(S.cur, s.charId))[+chip.dataset.h]; if (h) showLook(chip.closest('.seg'), s, h.s, h); return; }
   const srcEl = e.target.closest('.src');
@@ -501,22 +544,65 @@ async function confirmSeg(s, quiet) {
 }
 const cleanTm = e => ({ id: e.id, workId: e.workId, src: e.src, tr: e.tr, charId: e.charId, ep: e.ep, created: e.created, updated: e.updated });
 
+$('#workBar').addEventListener('change', e => {
+  if (e.target.id !== 'moveTo' || !e.target.value) return;
+  const d = draft(); let to = e.target.value;
+  if (!selected.size) { toast('옮길 줄을 먼저 고르세요'); renderWork(); return; }
+  if (to === '__new') { const n = prompt('새 폴더 이름', ''); if (n === null) { renderWork(); return; } to = newFolder(n).id; }
+  const fid = to === '__none' ? '' : to, n = selected.size;
+  for (const x of d.segs) if (selected.has(x.id)) x.folderId = fid;
+  const name = fid ? d.folders.find(f => f.id === fid).name : '폴더 없음';
+  selected.clear(); selMode = false; saveDraft(); renderWork();
+  toast(`${n}줄을 '${name}'(으)로 옮겼어요`);
+});
 $('#workBar').addEventListener('click', async e => {
-  const b = e.target.closest('[data-w]'); if (!b) return;
   const d = draft();
+  const fv = e.target.closest('[data-fv]');
+  if (fv) { d.view = fv.dataset.fv; saveDraft(); renderWork(); return; }
+  const fa = e.target.closest('[data-fa]');
+  if (fa) {
+    const cur = d.folders.find(f => f.id === d.view);
+    if (fa.dataset.fa === 'new') { const n = prompt('새 폴더 이름', ''); if (n === null) return; const f = newFolder(n); d.view = f.id; saveDraft(); renderWork(); toast(`'${f.name}' 폴더를 만들었어요`); }
+    else if (fa.dataset.fa === 'rename' && cur) { const n = prompt('폴더 이름', cur.name); if (n === null) return; cur.name = n.trim() || cur.name; saveDraft(); renderWork(); }
+    else if (fa.dataset.fa === 'del' && cur) {
+      const n = d.segs.filter(x => x.folderId === cur.id).length;
+      if (!confirm(`'${cur.name}' 폴더를 지울까요?` + (n ? `\n안에 있는 ${n}줄은 지우지 않고 '폴더 없음'으로 옮겨요.` : ''))) return;
+      for (const x of d.segs) if (x.folderId === cur.id) x.folderId = '';
+      d.folders = d.folders.filter(f => f !== cur); d.view = 'all'; saveDraft(); renderWork();
+    }
+    return;
+  }
+  const sb = e.target.closest('[data-sel]');
+  if (sb) {
+    const a = sb.dataset.sel;
+    if (a === 'all') visibleSegs().forEach(x => selected.add(x.id));
+    else if (a === 'none') selected.clear();
+    else if (a === 'done') { selMode = false; selected.clear(); }
+    else if (a === 'del') {
+      if (!selected.size) { toast('지울 줄을 먼저 고르세요'); return; }
+      if (!confirm(`선택한 ${selected.size}줄을 목록에서 지울까요? (번역 기록에 저장된 건 남아요)`)) return;
+      d.segs = d.segs.filter(x => !selected.has(x.id)); selected.clear(); saveDraft();
+    }
+    renderWork(); return;
+  }
+  const b = e.target.closest('[data-w]'); if (!b) return;
+  if (b.dataset.w === 'select') { selMode = !selMode; if (!selMode) selected.clear(); renderWork(); return; }
   if (b.dataset.w === 'confirmAll') {
-    let n = 0; for (const s of d.segs) if (!s.done && (s.tr || '').trim()) { if (await confirmSeg(s, true)) n++; }
+    let n = 0; for (const s of visibleSegs()) if (!s.done && (s.tr || '').trim()) { if (await confirmSeg(s, true)) n++; }
     renderWork(); toast(n ? `${n}줄을 확정했어요` : '확정할 번역이 없어요');
   } else if (b.dataset.w === 'exportTr') exportTxt(false);
   else if (b.dataset.w === 'exportBoth') exportTxt(true);
   else if (b.dataset.w === 'clear') {
-    const left = d.segs.filter(s => !s.done && (s.tr || '').trim()).length;
-    if (!confirm(left ? `확정하지 않은 번역이 ${left}줄 있어요. 그래도 목록을 비울까요?` : '목록을 비울까요? (번역 기록은 그대로 남아요)')) return;
-    d.segs = []; saveDraft(); renderWork();
+    const vis = visibleSegs();
+    const left = vis.filter(s => !s.done && (s.tr || '').trim()).length;
+    const what = view() === 'all' ? '목록을 비울까요?' : `이 폴더의 ${vis.length}줄을 지울까요?`;
+    if (!confirm(left ? `확정하지 않은 번역이 ${left}줄 있어요. ` + what : what + ' (번역 기록은 그대로 남아요)')) return;
+    const gone = new Set(vis.map(x => x.id)); d.segs = d.segs.filter(x => !gone.has(x.id)); saveDraft(); renderWork();
   }
 });
 function exportTxt(both) {
-  const segs = draft().segs; if (!segs.length) return;
+  const segs = visibleSegs(); if (!segs.length) return;
+  const fname = (draft().folders.find(f => f.id === view()) || {}).name;
   const lines = []; let lastPage;
   segs.forEach((s, i) => {
     const m = s.meta;
@@ -525,7 +611,7 @@ function exportTxt(both) {
     if (both) { lines.push(`${n}. 원문: ${s.src.replace(/\n/g, ' ')}`); lines.push(`   번역: ${(s.tr || '').replace(/\n/g, ' ')}`); }
     else lines.push(`${n}. ${(s.tr || '').replace(/\n/g, ' ')}`);
   });
-  const name = (work().name || '번역') + (draft().ep ? '_' + draft().ep : '') + (both ? '_원문번역' : '_번역') + '.txt';
+  const name = (work().name || '번역') + (draft().ep ? '_' + draft().ep : '') + (fname ? '_' + fname : '') + (both ? '_원문번역' : '_번역') + '.txt';
   download('﻿' + lines.join('\r\n') + '\r\n', name.replace(/[\\/:*?"<>|]/g, '_'));
   toast('TXT를 저장했어요');
 }
@@ -536,12 +622,19 @@ async function saveTerm(t) {
   if (i >= 0) S.terms[i] = t; else S.terms.push(t);
   await DB.put('terms', t); updCounts();
 }
-function renderTerms() {
-  const el = $('#tab-terms');
+function termListHtml() {
   const scopeId = S.termScope === 'common' ? COMMON : S.cur;
   const q = norm(S.termQ);
-  const list = S.terms.filter(t => t.workId === scopeId && (!q || norm(t.src + ' ' + (t.alts || []).join(' ')).includes(q) || norm(t.tr).includes(q) || norm(t.note || '').includes(q)))
-    .sort((a, b) => a.src.localeCompare(b.src, 'ja'));
+  const hit = t => !q || norm(t.src + ' ' + (t.alts || []).join(' ')).includes(q) || norm(t.tr).includes(q) || norm(t.note || '').includes(q) || norm(t.kind || '').includes(q);
+  const list = S.terms.filter(t => t.workId === scopeId && hit(t)).sort((a, b) => a.src.localeCompare(b.src, 'ja'));
+  const other = q ? S.terms.filter(t => t.workId === (scopeId === COMMON ? S.cur : COMMON) && hit(t)).length : 0;
+  return (q ? `<p class="hint" style="margin:4px 2px 8px">${list.length}개 찾음${other ? ` · ${S.termScope === 'common' ? '이 작품' : '공통'} 용어집에도 ${other}개 있어요` : ''}</p>` : '') +
+    (list.length ? list.map(t => `<div class="item" data-t="${t.id}">
+      <div class="a"><span class="jp">${esc(t.src)}</span>${(t.alts || []).length ? ` <span class="m jp">(${esc(t.alts.join(', '))})</span>` : ''}<span class="arrow">→</span><b>${esc(t.tr)}</b>${t.note ? `<div class="m">${esc(t.note)}</div>` : ''}</div>
+      ${t.kind ? `<span class="k">${esc(t.kind)}</span>` : ''}</div>`).join('') : `<div class="empty">${q ? '찾는 용어가 없어요.' : '아직 용어가 없어요.'}</div>`);
+}
+function renderTerms() {
+  const el = $('#tab-terms');
   const ed = S.editTerm ? S.terms.find(t => t.id === S.editTerm) : null;
   el.innerHTML = `
     <div class="row" style="margin-bottom:12px"><h2 style="margin:0">용어집</h2><span class="sp"></span>
@@ -562,10 +655,8 @@ function renderTerms() {
       <textarea id="tBulk" class="jp" rows="6" placeholder="マジ = 진짜&#10;ヤバい = 미쳤다 # 좋을 때도 나쁠 때도&#10;先輩 = 선배"></textarea>
       <div class="row" style="margin-top:8px"><button class="btn pri" id="tBulkAdd">모두 추가</button></div>
     </details>
-    <input type="search" id="tQ" placeholder="용어 찾기" value="${esc(S.termQ)}" style="margin:4px 0 8px">
-    <div class="list">${list.length ? list.map(t => `<div class="item" data-t="${t.id}">
-      <div class="a"><span class="jp">${esc(t.src)}</span>${(t.alts || []).length ? ` <span class="m jp">(${esc(t.alts.join(', '))})</span>` : ''}<span class="arrow">→</span><b>${esc(t.tr)}</b>${t.note ? `<div class="m">${esc(t.note)}</div>` : ''}</div>
-      ${t.kind ? `<span class="k">${esc(t.kind)}</span>` : ''}</div>`).join('') : '<div class="empty">아직 용어가 없어요.</div>'}</div>`;
+    <input type="search" id="tQ" placeholder="원문·번역(한국어)·메모로 찾기" value="${esc(S.termQ)}" style="margin:4px 0 8px">
+    <div class="list" id="termList">${termListHtml()}</div>`;
 }
 $('#tab-terms').addEventListener('click', async e => {
   const sc = e.target.closest('[data-sc]');
@@ -597,7 +688,7 @@ $('#tab-terms').addEventListener('click', async e => {
   }
 });
 $('#tab-terms').addEventListener('input', e => {
-  if (e.target.id === 'tQ') { S.termQ = e.target.value; later('tq', () => { renderTerms(); const q = $('#tQ'); q.focus(); q.setSelectionRange(q.value.length, q.value.length); }, 250); }
+  if (e.target.id === 'tQ') { S.termQ = e.target.value; later('tq', () => { $('#termList').innerHTML = termListHtml(); }, 150); }
 });
 
 /* ---------------- 캐릭터 ---------------- */
@@ -640,37 +731,40 @@ $('#tab-chars').addEventListener('input', e => {
 });
 
 /* ---------------- 번역 기록 ---------------- */
-function renderTm() {
+function tmListHtml() {
   const q = norm(S.tmQ);
   const list = S.tm.filter(t => t.workId === S.cur && (!S.tmChar || t.charId === S.tmChar) && (!q || norm(t.src).includes(q) || norm(t.tr).includes(q)))
     .sort((a, b) => (b.updated || 0) - (a.updated || 0));
-  const chars = charsOf(S.cur);
-  $('#tab-tm').innerHTML = `
-    <h2>번역 기록</h2>
-    <p class="hint">확정한 대사가 여기에 쌓여요. 새 대사를 넣으면 똑같은 문장은 자동으로 채우고, 비슷한 문장은 옆에 보여 줘요. 고칠 내용은 눌러서 바로 고칠 수 있어요.</p>
-    <div class="row" style="margin-bottom:8px">
-      <input type="search" id="mQ" placeholder="원문이나 번역으로 찾기" value="${esc(S.tmQ)}" style="flex:1;min-width:160px">
-      <select id="mChar" style="width:auto"><option value="">모든 캐릭터</option>${chars.map(c => `<option value="${c.id}"${c.id === S.tmChar ? ' selected' : ''}>${esc(c.name)}</option>`).join('')}</select>
-    </div>
-    <div class="list">${list.length ? list.slice(0, S.tmLimit).map(t => {
+  return list.length ? list.slice(0, S.tmLimit).map(t => {
       const c = t.charId && S.chars.find(x => x.id === t.charId);
       return `<div class="item" data-m="${t.id}"><div class="a"><div class="jp">${esc(t.src)}</div>
         <textarea class="mtr" rows="1" style="margin-top:4px">${esc(t.tr)}</textarea>
         <div class="m">${c ? esc(c.name) + ' · ' : ''}${t.ep ? esc(t.ep) + ' · ' : ''}${new Date(t.updated || t.created).toLocaleDateString('ko-KR')}</div></div>
         <button class="x" data-mdel title="지우기">✕</button></div>`;
     }).join('') + (list.length > S.tmLimit ? `<div class="row" style="justify-content:center;padding:12px"><button class="btn" id="mMore">더 보기 (${list.length - S.tmLimit})</button></div>` : '')
-      : '<div class="empty">아직 기록이 없어요. 번역 화면에서 확정하면 쌓여요.</div>'}</div>`;
+    : `<div class="empty">${q || S.tmChar ? '찾는 기록이 없어요.' : '아직 기록이 없어요. 번역 화면에서 확정하면 쌓여요.'}</div>`;
+}
+function renderTm() {
+  const chars = charsOf(S.cur);
+  $('#tab-tm').innerHTML = `
+    <h2>번역 기록</h2>
+    <p class="hint">확정한 대사가 여기에 쌓여요. 새 대사를 넣으면 똑같은 문장은 자동으로 채우고, 비슷한 문장은 옆에 보여 줘요. 고칠 내용은 눌러서 바로 고칠 수 있어요.</p>
+    <div class="row" style="margin-bottom:8px">
+      <input type="search" id="mQ" placeholder="원문이나 번역(한국어)으로 찾기" value="${esc(S.tmQ)}" style="flex:1;min-width:160px">
+      <select id="mChar" style="width:auto"><option value="">모든 캐릭터</option>${chars.map(c => `<option value="${c.id}"${c.id === S.tmChar ? ' selected' : ''}>${esc(c.name)}</option>`).join('')}</select>
+    </div>
+    <div class="list" id="tmList">${tmListHtml()}</div>`;
 }
 $('#tab-tm').addEventListener('input', e => {
-  if (e.target.id === 'mQ') { S.tmQ = e.target.value; later('mq', () => { renderTm(); const q = $('#mQ'); q.focus(); q.setSelectionRange(q.value.length, q.value.length); }, 250); }
+  if (e.target.id === 'mQ') { S.tmQ = e.target.value; later('mq', () => { $('#tmList').innerHTML = tmListHtml(); }, 150); }
   if (e.target.classList.contains('mtr')) {
     const t = S.tm.find(x => x.id === e.target.closest('[data-m]').dataset.m); if (!t) return;
     t.tr = e.target.value; t.updated = Date.now(); later('tm' + t.id, () => DB.put('tm', cleanTm(t)), 500);
   }
 });
-$('#tab-tm').addEventListener('change', e => { if (e.target.id === 'mChar') { S.tmChar = e.target.value; renderTm(); } });
+$('#tab-tm').addEventListener('change', e => { if (e.target.id === 'mChar') { S.tmChar = e.target.value; $('#tmList').innerHTML = tmListHtml(); } });
 $('#tab-tm').addEventListener('click', async e => {
-  if (e.target.id === 'mMore') { S.tmLimit += 300; renderTm(); return; }
+  if (e.target.id === 'mMore') { S.tmLimit += 300; $('#tmList').innerHTML = tmListHtml(); return; }
   if (e.target.closest('[data-mdel]')) {
     const id = e.target.closest('[data-m]').dataset.m; const t = S.tm.find(x => x.id === id);
     if (!confirm(`이 기록을 지울까요?\n${t.src}\n→ ${t.tr}`)) return;
