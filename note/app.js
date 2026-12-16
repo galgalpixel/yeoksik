@@ -430,7 +430,8 @@ $('#segs').addEventListener('click', async e => {
   } else if (a === 'ok') {
     if (await confirmSeg(s)) { for (const o of draft().segs) rerenderSeg(o.id); renderBar(); }
   } else if (a === 'del') {
-    if ((s.tr || '').trim() && !confirm('이 줄을 목록에서 지울까요? (번역 기록에 저장된 건 남아요)')) return;
+    const head = s.src.length > 30 ? s.src.slice(0, 30) + '…' : s.src;
+    if (!confirm(`이 줄을 지울까요?\n\n${head}\n\n(확정해서 번역 기록에 저장된 건 남아요)`)) return;
     const d = draft(); d.segs = d.segs.filter(x => x !== s); saveDraft(); renderWork();
   } else if (a === 'editsrc') {
     const card = b.closest('.seg');
