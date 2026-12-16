@@ -48,7 +48,7 @@ const Yomi = (() => {
       if (K[two]) { out += K[two]; i += 2; continue; }
       if (one === 'っ' || one === 'ッ') {
         const last = out.slice(-1), w = addFinal(last, 19); // ㅅ 받침
-        if (w) out = out.slice(0, -1) + w; else out += 'ㅅ';
+        if (w) out = out.slice(0, -1) + w; // 앞 글자에 이미 받침이 있으면 생략
         i++; continue;
       }
       if (one === 'ん') {

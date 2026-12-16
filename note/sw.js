@@ -1,5 +1,5 @@
 /* 번역 노트 서비스 워커: 인터넷 없이도 열림 */
-const VER = 'note-v7';
+const VER = 'note-v8';
 const DICT = 'note-dict-v1'; // 사전 파일은 한 번 받으면 바꾸지 않음
 const SHELL = ['./', './index.html', './app.js', './dict.js', './manifest.webmanifest', './icon-192.png', './icon-512.png'];
 const CDN = /^(https:\/\/(fonts\.googleapis\.com|fonts\.gstatic\.com|cdn\.jsdelivr\.net|unpkg\.com|tessdata\.projectnaptha\.com))/;

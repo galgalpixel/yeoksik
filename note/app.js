@@ -263,6 +263,8 @@ const PARTICLES = [['から', '~부터 / ~니까'], ['まで', '~까지'], ['よ
   ['も', '~도'], ['へ', '~로 / ~에'], ['や', '~랑'], ['よ', '~야 / ~요 (강조)'], ['ね', '~네 / ~지?'], ['な', '~군 / ~마(금지)'], ['か', '~까?'], ['ぞ', '~다 (강조)'],
   ['ぜ', '~다 / ~자 (강조)'], ['わ', '~네 / ~거든'], ['さ', '~말이야']];
 function particleAt(text, i) {
+  // 문장 끝의 の·か·よ 등은 문말 표현으로
+  if (text.startsWith('の', i) && /^(の)([？?！!。…、]|$)/.test(text.slice(i))) return { p: 'の', m: '~거야? / ~는 거야 (문말)' };
   for (const [p, m] of PARTICLES) if (text.startsWith(p, i)) return { p, m };
   return null;
 }
@@ -409,34 +411,37 @@ function caretOffset(el, x, y) {
 function meanHtml(glosses) {
   return glosses.slice(0, 10).map(g => esc(g).replace(/\(([^)]{1,24})\)/g, '<small>($1)</small>')).join(' · ');
 }
+function myEntHtml(h, src) {
+  const i = h.info;
+  const badge = i.type === 'name' ? '캐릭터 이름' : i.type === 'phrase' ? esc(i.kind) : i.common ? '공통 용어집' : '내 용어집';
+  return `<div class="ent mine"><span class="hw jp">${esc(i.src)}</span><span class="mybadge">${badge}</span>
+    ${i.why ? `<span class="why">${esc(whyText(i.why))}</span>` : ''}${i.kind && i.type === 'term' ? `<span class="cm" style="color:var(--tx3)">${esc(i.kind)}</span>` : ''}
+    ${i.why ? `<div class="rd jp" style="margin:0">원문: ${esc(src.slice(h.s, h.e))}</div>` : ''}
+    <div class="mean"><b>${esc(i.tr)}</b>${i.note ? ` <span style="color:var(--tx2)">· ${esc(i.note)}</span>` : ''}</div>
+    <div class="ea"><button class="btn sm" data-naver="${esc(i.src)}">네이버</button>${i.type === 'term' ? `<button class="btn sm" data-editterm="${i.id}">용어 고치기</button>` : ''}</div></div>`;
+}
 let lookSeq = 0;
 async function showLook(card, s, off, termHit) {
   const box = $('.look', card); if (!box) return;
   const text = s.src.slice(off);
   if (!text.trim() || /^[\s\p{P}\p{S}]/u.test(text)) { box.hidden = true; return; }
   const hits = findTerms(s.src, patternsFor(S.cur, s.charId));
+  // 내 용어집에 있는 말(활용형 포함)이면 그 낱말 단위를 그대로 씀
   const h = termHit || hits.find(x => off >= x.s && off < x.e);
-  const gl = h ? `<div class="gl"><span class="jp">${esc(h.info.src)}</span> → <b>${esc(h.info.tr)}</b>${h.info.kind ? ' · ' + esc(h.info.kind) : ''}${h.info.common ? ' · 공통' : ''}${h.info.why ? ' · <span class="why">' + esc(whyText(h.info.why)) + '</span>' : ''}${h.info.note ? '<br><span style="color:var(--tx2)">' + esc(h.info.note) + '</span>' : ''}</div>` : '';
+  const mine = h ? myEntHtml(h, s.src) : '';
   const seq = ++lookSeq;
   box.hidden = false;
-  box.innerHTML = gl + '<div class="hint" style="margin:0">사전 찾는 중…</div>';
-  let groups;
-  try { groups = await Dict.lookup(s.src.slice(h ? h.s : off)); }
-  catch (err) {
-    if (seq !== lookSeq) return;
-    const w = s.src.slice(off, off + 4);
-    box.innerHTML = gl + `<div class="hint" style="margin:0">사전 파일을 받지 못했어요. 인터넷에 연결하거나 설정·백업 탭에서 사전을 미리 내려받아 주세요.</div>
-      <div class="ea"><button class="btn sm" data-naver="${esc(w)}">네이버 사전에서 찾기</button><button class="btn sm ghost" data-a="closelook">닫기</button></div>`;
-    return;
-  }
+  box.innerHTML = mine + '<div class="hint" style="margin:0">사전 찾는 중…</div>';
+  let groups = [], failed = false;
+  try { groups = await Dict.lookup(s.src.slice(h ? h.s : off)); } catch (err) { failed = true; }
   if (seq !== lookSeq) return;
-  const surf = groups[0] ? groups[0].surf : s.src.slice(off, off + 1);
   // 누른 낱말과 뒤에 붙은 조사를 원문에서 따로 표시
-  const ws = h ? h.s : off, we = groups[0] ? ws + groups[0].len : (h ? h.e : off + 1);
-  const part = groups[0] ? particleAt(s.src, we) : null;
+  const ws = h ? h.s : off, we = h ? h.e : groups[0] ? ws + groups[0].len : off + 1;
+  const surf = s.src.slice(ws, we);
+  const part = (h || groups[0]) ? particleAt(s.src, we) : null;
   const srcEl = $('.src', card);
   if (srcEl) srcEl.innerHTML = srcHtml(s.src, hits, { s: ws, e: we, ps: we, pe: part ? we + part.p.length : 0 });
-  const ents = groups.map((g, k) => {
+  const ents = groups.map(g => {
     const f = g.forms[0];
     const others = g.forms.slice(1, 4).map(x => x.word + (x.read && x.read !== f.read ? '【' + x.read + '】' : '')).join(', ');
     return `<div class="ent"><span class="hw jp">${esc(f.word)}</span>${f.read ? `<span class="rd jp">【${esc(f.read)}】</span>` : ''}
@@ -445,10 +450,12 @@ async function showLook(card, s, off, termHit) {
       <div class="mean">${meanHtml(g.glosses)}</div>
       <div class="ea"><button class="btn sm" data-naver="${esc(f.word)}">네이버</button><button class="btn sm" data-toterm="${esc(g.base || g.surf)}">용어집에 넣기</button></div></div>`;
   }).join('');
-  box.innerHTML = gl + `<div class="lh"><b class="jp">「${esc(surf)}」</b>${part ? `<span class="pt"><span class="jp">＋${esc(part.p)}</span> 조사 · ${esc(part.m)}</span>` : ''}<span class="sp"></span>
+  const none = failed ? '<div class="hint" style="margin:6px 0 0">사전 파일을 받지 못했어요. 인터넷에 연결하거나 설정·백업 탭에서 사전을 미리 내려받아 주세요.</div>'
+    : h ? '' : '<div class="hint" style="margin:0">사전에 없는 말이에요. 속어·신조어라면 네이버에서 찾아보고 기본형으로 용어집에 넣어 두세요. 그다음부터는 활용형도 찾아요.</div>';
+  box.innerHTML = `<div class="lh"><b class="jp">「${esc(surf)}」</b>${part ? `<span class="pt"><span class="jp">＋${esc(part.p)}</span> 조사 · ${esc(part.m)}</span>` : ''}<span class="sp"></span>
       <button class="btn sm" data-naver="${esc(surf)}">네이버에서 찾기</button><button class="btn sm ghost" data-a="closelook">닫기</button></div>
-    ${ents || '<div class="hint" style="margin:0">사전에 없는 말이에요. 속어·신조어라면 네이버에서 찾아보고 용어집에 넣어 두세요.</div>'}
-    <div class="foot">뜻은 영어로 나와요 · 사전 데이터: <a href="https://www.edrdg.org/edrdg/licence.html" target="_blank" rel="noopener">JMdict/EDICT (EDRDG, CC BY-SA 4.0)</a></div>`;
+    ${mine}${ents || none}
+    ${ents ? '<div class="foot">사전 뜻은 영어로 나와요 · 사전 데이터: <a href="https://www.edrdg.org/edrdg/licence.html" target="_blank" rel="noopener">JMdict/EDICT (EDRDG, CC BY-SA 4.0)</a></div>' : ''}`;
 }
 $('#segs').addEventListener('click', e => {
   const nv = e.target.closest('[data-naver]');
@@ -459,6 +466,14 @@ $('#segs').addEventListener('click', e => {
     lastSel = tt.dataset.toterm;
     if (slot.innerHTML) slot.innerHTML = '';
     $('[data-a="addterm"]', card).click();
+    return;
+  }
+  const et = e.target.closest('[data-editterm]');
+  if (et) {
+    const t = S.terms.find(x => x.id === et.dataset.editterm); if (!t) return;
+    S.termScope = t.workId === COMMON ? 'common' : 'work'; S.editTerm = t.id; S.termQ = '';
+    $('nav.tabs [data-tab="terms"]').click();
+    setTimeout(() => { const f = $('#termForm'); f && f.scrollIntoView({ block: 'start' }); }, 30);
     return;
   }
   if (e.target.closest('[data-a="closelook"]')) { const l = e.target.closest('.look'); l.hidden = true; l.innerHTML = ''; const sg = segOf(l); if (sg) rerenderSeg(sg.id); }
