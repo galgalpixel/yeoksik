@@ -398,7 +398,7 @@ function curThumb() {
 /* ---------------- 페이지 ---------------- */
 async function addFiles(fileList) {
   const files = [...fileList].filter(f => /^image\//.test(f.type) || /\.(png|jpe?g|webp|gif|bmp|avif)$/i.test(f.name));
-  if (!files.length) { toast('이미지 파일을 골라 주세요'); return; }
+  if (!files.length) { toast('이미지 파일(PNG·JPG·WEBP 등)을 골라 주세요'); return; }
   files.sort((a, b) => a.name.localeCompare(b.name, 'ko', { numeric: true }));
   toast(`${files.length}장 불러오는 중…`, 60000);
   let order = S.pages.reduce((m, p) => Math.max(m, p.order), 0);
@@ -1211,5 +1211,14 @@ window.addEventListener('resize', () => { if (S.cur) applyView(); });
   } catch (e) {
     console.error(e); toast('시작 중 문제가 생겼어요: ' + e.message, 5000);
   }
-  if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js').catch(() => {});
+  if ('serviceWorker' in navigator && location.protocol !== 'file:') {
+    const had = !!navigator.serviceWorker.controller;
+    navigator.serviceWorker.register('sw.js').catch(() => {});
+    // 새 버전이 설치되면 한 번 새로고침해서 바로 반영
+    let reloaded = false;
+    navigator.serviceWorker.addEventListener('controllerchange', async () => {
+      if (!had || reloaded) return;
+      reloaded = true; await flushSave(); location.reload();
+    });
+  }
 })();

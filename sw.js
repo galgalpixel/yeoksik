@@ -1,10 +1,10 @@
 /* 역식 서비스 워커: 앱은 오프라인에서도 열리고, 글꼴·글자 인식 데이터는 한 번 받으면 저장해 둠 */
-const VER = 'yeoksik-v1';
+const VER = 'yeoksik-v2';
 const SHELL = ['./', './index.html', './app.js', './manifest.webmanifest', './icon-192.png', './icon-512.png'];
 const CDN = /^(https:\/\/(fonts\.googleapis\.com|fonts\.gstatic\.com|cdn\.jsdelivr\.net|unpkg\.com|tessdata\.projectnaptha\.com))/;
 
 self.addEventListener('install', e => {
-  e.waitUntil(caches.open(VER).then(c => c.addAll(SHELL)).then(() => self.skipWaiting()));
+  e.waitUntil(caches.open(VER).then(c => c.addAll(SHELL.map(u => new Request(u, { cache: 'reload' })))).then(() => self.skipWaiting()));
 });
 self.addEventListener('activate', e => {
   e.waitUntil(caches.keys().then(ks => Promise.all(ks.filter(k => k !== VER && k !== 'yeoksik-cdn').map(k => caches.delete(k)))).then(() => self.clients.claim()));
