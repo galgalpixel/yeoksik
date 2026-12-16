@@ -348,6 +348,7 @@ function segHtml(s, i) {
       <select class="who" data-a="who"><option value="">말하는 사람</option>${chars.map(c => `<option value="${c.id}"${c.id === s.charId ? ' selected' : ''}>${esc(c.name)}${c.nameTr ? ' (' + esc(c.nameTr) + ')' : ''}</option>`).join('')}</select>
       ${s.done ? '<span class="state">✓ 확정</span>' : s.from === 'tm' ? '<span class="state tm">예전 번역에서 채움</span>' : ''}
       <span class="sp"></span>
+      <button class="btn sm ghost" data-a="editsrc" title="원문 고치기">✎ 원문</button>
       <button class="btn sm ghost" data-a="addterm">＋용어</button>
       <button class="btn sm ghost danger" data-a="del" title="이 줄 지우기">✕</button>
     </div>
@@ -420,6 +421,27 @@ $('#segs').addEventListener('click', async e => {
   } else if (a === 'del') {
     if ((s.tr || '').trim() && !confirm('이 줄을 목록에서 지울까요? (번역 기록에 저장된 건 남아요)')) return;
     const d = draft(); d.segs = d.segs.filter(x => x !== s); saveDraft(); renderWork();
+  } else if (a === 'editsrc') {
+    const card = b.closest('.seg');
+    if ($('.srcedit', card)) return;
+    for (const el of $$('.src, .yomi, .look', card)) el.hidden = true;
+    const ed = document.createElement('div'); ed.className = 'srcedit';
+    ed.innerHTML = `<textarea class="jp" rows="2">${esc(s.src)}</textarea>
+      <div class="acts"><button class="btn sm pri" data-a="savesrc">원문 저장</button><button class="btn sm" data-a="cancelsrc">취소</button></div>`;
+    $('.src', card).after(ed);
+    const ta = $('textarea', ed); ta.focus(); ta.setSelectionRange(ta.value.length, ta.value.length);
+  } else if (a === 'savesrc') {
+    const v = $('.srcedit textarea', b.closest('.seg')).value.trim();
+    if (!v) { toast('원문이 비어 있어요'); return; }
+    if (v !== s.src) {
+      s.src = v; s.from = '';
+      if (s.done) { s.done = false; toast('원문이 바뀌어서 확정을 풀었어요. 번역을 확인하고 다시 확정해 주세요', 3500); }
+      else toast('원문을 고쳤어요');
+      saveDraft();
+    }
+    rerenderSeg(s.id); fillYomi();
+  } else if (a === 'cancelsrc') {
+    rerenderSeg(s.id);
   } else if (a === 'addterm') {
     const slot = $('.addslot', b.closest('.seg'));
     if (slot.innerHTML) { slot.innerHTML = ''; return; }
