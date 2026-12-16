@@ -309,12 +309,16 @@ function particleAt(text, i) {
 function srcHtml(text, hits, tap) {
   const N = text.length, mk = new Int16Array(N).fill(-1), tp = new Uint8Array(N);
   hits.forEach((h, k) => { for (let i = h.s; i < h.e; i++) mk[i] = k; });
-  if (tap) { for (let i = tap.s; i < tap.e; i++) tp[i] = 1; for (let i = tap.ps || 0; i < (tap.pe || 0); i++) tp[i] = 2; }
+  if (tap) {
+    for (let i = tap.s; i < tap.e; i++) tp[i] = 1;
+    if (tap.stem) for (let i = tap.s + tap.stem; i < tap.e; i++) tp[i] = 3; // 활용 어미
+    for (let i = tap.ps || 0; i < (tap.pe || 0); i++) tp[i] = 2;
+  }
   let out = '', i = 0;
   while (i < N) {
     let j = i + 1; while (j < N && mk[j] === mk[i] && tp[j] === tp[i]) j++;
     let seg = esc(text.slice(i, j));
-    if (tp[i] === 1) seg = `<span class="tw">${seg}</span>`; else if (tp[i] === 2) seg = `<span class="tp">${seg}</span>`;
+    if (tp[i] === 1) seg = `<span class="tw">${seg}</span>`; else if (tp[i] === 3) seg = `<span class="tx">${seg}</span>`; else if (tp[i] === 2) seg = `<span class="tp">${seg}</span>`;
     if (mk[i] >= 0) seg = `<mark class="${hits[mk[i]].info.type === 'name' ? 'name' : ''}" data-h="${mk[i]}">${seg}</mark>`;
     out += seg; i = j;
   }
@@ -523,6 +527,15 @@ function unitAt(src, off) {
   }
   return best;
 }
+/* 활용형을 어간과 어미로 나누기: もらえれば → もら + えれば (기본형 もらう) */
+function splitInfl(surf, base, why) {
+  if (!base || !why || !why.length) return null;
+  const a = [...surf], b = [...base]; let i = 0;
+  while (i < a.length && i < b.length && normChar(a[i]) === normChar(b[i])) i++;
+  if (i === 0 || i >= a.length) return null;
+  const chain = (why.length > 1 ? why.filter(x => x !== 'て형') : why);
+  return { stem: a.slice(0, i).join('').length, base, chain };
+}
 async function showLook(card, s, off, termHit, range) {
   const box = $('.look', card); if (!box) return;
   const text = s.src.slice(off);
@@ -565,8 +578,15 @@ async function showLook(card, s, off, termHit, range) {
   const part = await particleAfter(s.src, we);
   if (seq !== lookSeq) return;
   box.dataset.ws = ws; box.dataset.we = we;
+  let split = null;
+  if (h && h.info.why) split = splitInfl(surf, h.info.src, h.info.why);
+  else {
+    const full = groups.filter(g => g.len === we - ws && g.why.length);
+    // 가장 많이 풀어낸 것(가장 기본에 가까운 형태)을 기준으로: 貰える보다 貰う
+    if (full.length) { const g = full.reduce((a, b) => (b.why.length > a.why.length ? b : a)); split = splitInfl(surf, g.base, g.why); }
+  }
   const srcEl = $('.src', card);
-  if (srcEl) srcEl.innerHTML = srcHtml(s.src, hits, { s: ws, e: we, ps: we, pe: part ? we + part.p.length : 0 });
+  if (srcEl) srcEl.innerHTML = srcHtml(s.src, hits, { s: ws, e: we, stem: split ? split.stem : 0, ps: we, pe: part ? we + part.p.length : 0 });
   const ents = groups.map(g => {
     const f = g.forms[0];
     const others = g.forms.slice(1, 4).map(x => x.word + (x.read && x.read !== f.read ? '【' + x.read + '】' : '')).join(', ');
@@ -580,8 +600,10 @@ async function showLook(card, s, off, termHit, range) {
   const none = failed ? '<div class="hint" style="margin:6px 0 0">사전 파일을 받지 못했어요. 인터넷에 연결하거나 설정·백업 탭에서 사전을 미리 내려받아 주세요.</div>'
     : h ? '' : `<div class="hint" style="margin:0">사전에 없는 말이에요. 속어·신조어라면 네이버에서 찾아보고 기본형으로 용어집에 넣어 두세요. 그다음부터는 활용형도 찾아요.</div>
       <div class="ea"><button class="btn sm" data-toterm="${esc(surf)}">「${esc(surf)}」 용어집에 넣기</button></div>`;
-  box.innerHTML = `<div class="lh"><b class="jp">「${esc(surf)}」</b>${part ? `<span class="pt"><span class="jp">＋${esc(part.p)}</span> 조사 · ${esc(part.m)}</span>` : ''}<span class="sp"></span>
+  const surfHtml = split ? `<span class="hs">${esc(surf.slice(0, split.stem))}</span><span class="he">${esc(surf.slice(split.stem))}</span>` : esc(surf);
+  box.innerHTML = `<div class="lh"><b class="jp">「${surfHtml}」</b>${part ? `<span class="pt"><span class="jp">＋${esc(part.p)}</span> 조사 · ${esc(part.m)}</span>` : ''}<span class="sp"></span>
       <button class="btn sm" data-naver="${esc(surf)}">네이버에서 찾기</button><button class="btn sm ghost" data-a="closelook">닫기</button></div>
+    ${split ? `<div class="brk">기본형 <b class="jp">${esc(split.base)}</b> ＋ 어미 <b class="jp he">${esc(surf.slice(split.stem))}</b> : ${split.chain.map(esc).join(' → ')}</div>` : ''}
     <div class="rng"><span>범위 조절</span>
       <button class="btn sm" data-rg="s-" title="앞으로 한 글자 늘리기">◀ 앞</button><button class="btn sm" data-rg="s+" title="앞에서 한 글자 줄이기">앞 ▶</button>
       <span class="jp rsurf">${esc(surf)}</span>

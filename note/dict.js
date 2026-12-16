@@ -32,7 +32,7 @@ const Dict = (() => {
   }
 
   /* ---- 활용형 → 기본형 ---- */
-  const V1 = 1, V5 = 2, VS = 4, VK = 8, ADJ = 16, MASU = 32, TE = 64, ALL = 0xffff;
+  const V1 = 1, V5 = 2, VS = 4, VK = 8, ADJ = 16, MASU = 32, TE = 64, VSN = 128, ALL = 0xffff;
   const R = []; // [활용 어미, 기본 어미, 활용형의 성격, 기본형 품사, 설명]
   const r = (i, o, ti, to, why) => R.push([i, o, ti, to, why]);
   // 5단 동사: [기본, あ단, い단, え단, お단, て, た]
@@ -112,7 +112,7 @@ const Dict = (() => {
     return out;
   }
 
-  const POS = { v1: V1, 'v1-s': V1, vz: V1, 'vs-i': VS, 'vs-s': VS, 'vs-c': VS, vk: VK, 'adj-i': ADJ, 'adj-ix': ADJ };
+  const POS = { v1: V1, 'v1-s': V1, vz: V1, 'vs-i': VS, 'vs-s': VS, 'vs-c': VS, vs: VSN, vk: VK, 'adj-i': ADJ, 'adj-ix': ADJ };
   function posMask(line) {
     let m = 0; const re = /\(([^)]*)\)/g; let x;
     while ((x = re.exec(line))) for (const p of x[1].split(',')) { if (POS[p]) m |= POS[p]; else if (/^v5/.test(p)) m |= V5; }
@@ -132,7 +132,11 @@ const Dict = (() => {
     const cands = [];
     for (let len = Math.min(text.length, 14); len >= 1; len--) {
       const sub = text.slice(0, len);
-      for (const d of deinflect(sub)) cands.push({ len, surf: sub, ...d, k: key(d.w) });
+      for (const d of deinflect(sub)) {
+        cands.push({ len, surf: sub, ...d, k: key(d.w) });
+        // 勉強してる → 勉強する → 명사 勉強(する동사)
+        if ((d.t & VS) && d.why.length && d.w.endsWith('する') && d.w.length > 2) cands.push({ len, surf: sub, w: d.w, t: VSN, why: d.why, k: key(d.w.slice(0, -2)) });
+      }
     }
     const need = new Set(cands.filter(c => c.k).map(c => shardOf(c.k)));
     const idx = new Map();
