@@ -95,12 +95,42 @@ function patternsFor(workId, charId) {
   if (ch) for (const p of ch.phrases || []) add(p.src, { type: 'phrase', id: ch.id + p.src, src: p.src, tr: p.tr, kind: ch.name + '의 표현' });
   return pats;
 }
+const INFL_END = /[うくぐすつぬぶむるい]$/;
+const A2E = { か: 'け', が: 'げ', さ: 'せ', ざ: 'ぜ', た: 'て', だ: 'で', な: 'ね', ば: 'べ', ま: 'め', ら: 'れ', あ: 'え',
+  こ: 'け', ご: 'げ', そ: 'せ', ぞ: 'ぜ', と: 'て', ど: 'で', の: 'ね', ぼ: 'べ', も: 'め', ろ: 'れ', お: 'え' };
+// 활용 설명: 겉에 붙은 것부터 (예: 行かなきゃ → ~해야(구어)), 중간 단계 표시는 생략
+function whyText(w) {
+  let a = [...w].reverse();
+  if (a.length > 1) a = a.filter(x => x !== 'て형');
+  if (a.some(x => x.startsWith('~해야'))) a = a.filter(x => x !== '가정' && x !== '부정');
+  return a.join(' · ');
+}
 function findTerms(src, pats) {
   const { n, map } = normMap(src);
   const hits = [];
   for (const p of pats) {
     let i = n.indexOf(p.k);
     while (i >= 0) { hits.push({ s: i, e: i + p.k.length, info: p.info }); i = n.indexOf(p.k, i + 1); }
+  }
+  // 동사·형용사는 기본형으로 넣어 두면 활용형도 찾음 (しゃぶる → しゃぶってる, やばい → やべえ)
+  if (typeof Dict !== 'undefined') for (const p of pats) {
+    const k = p.k;
+    if (k.length < 2 || !INFL_END.test(k)) continue;
+    const stems = [k.slice(0, -1)];
+    if (k.endsWith('い') && k.length >= 3 && A2E[k[k.length - 2]]) stems.push(k.slice(0, -2) + A2E[k[k.length - 2]]);
+    if (k.endsWith('する') && k.length >= 3) stems.push(k.slice(0, -2)); // 勉強する → 勉強して
+    for (const st of stems) {
+      let i = n.indexOf(st);
+      while (i >= 0) {
+        for (let len = Math.min(n.length - i, st.length + 10); len > st.length; len--) {
+          const sub = n.slice(i, i + len);
+          if (sub === k) break;
+          const d = Dict.deinflect(sub).find(x => x.why.length && x.w === k);
+          if (d) { hits.push({ s: i, e: i + len, info: Object.assign({}, p.info, { why: d.why }) }); break; }
+        }
+        i = n.indexOf(st, i + 1);
+      }
+    }
   }
   hits.sort((a, b) => a.s - b.s || (b.e - b.s) - (a.e - a.s));
   const out = []; let end = -1;
@@ -234,8 +264,8 @@ function segHtml(s, i) {
   src += esc(s.src.slice(p));
   const seen = new Set(), chips = [];
   hits.forEach((h, k) => {
-    const key = h.info.type + h.info.id; if (seen.has(key)) return; seen.add(key);
-    chips.push(`<span class="chip ${h.info.type === 'name' ? 'name' : ''}" data-h="${k}"><span class="jp">${esc(h.info.src)}</span><span class="arrow">→</span><b>${esc(h.info.tr)}</b>${h.info.kind ? `<small>${esc(h.info.kind)}</small>` : ''}</span>`);
+    const key = h.info.type + h.info.id + (h.info.why ? s.src.slice(h.s, h.e) : ''); if (seen.has(key)) return; seen.add(key);
+    chips.push(`<span class="chip ${h.info.type === 'name' ? 'name' : ''}" data-h="${k}"><span class="jp">${esc(h.info.src)}</span><span class="arrow">→</span><b>${esc(h.info.tr)}</b>${h.info.kind ? `<small>${esc(h.info.kind)}</small>` : ''}${h.info.why ? `<small>${esc(s.src.slice(h.s, h.e))}: ${esc(whyText(h.info.why))}</small>` : ''}</span>`);
   });
   const ch = s.charId && S.chars.find(c => c.id === s.charId);
   const sims = similar(s.src, s.charId, S.cur, 4).filter(({ e, sc }) => !(sc === 1 && e.tr === (s.tr || '').trim())).slice(0, 3);
@@ -352,7 +382,7 @@ async function showLook(card, s, off, termHit) {
   if (!text.trim() || /^[\s\p{P}\p{S}]/u.test(text)) { box.hidden = true; return; }
   const hits = findTerms(s.src, patternsFor(S.cur, s.charId));
   const h = termHit || hits.find(x => off >= x.s && off < x.e);
-  const gl = h ? `<div class="gl"><span class="jp">${esc(h.info.src)}</span> → <b>${esc(h.info.tr)}</b>${h.info.kind ? ' · ' + esc(h.info.kind) : ''}${h.info.common ? ' · 공통' : ''}${h.info.note ? '<br><span style="color:var(--tx2)">' + esc(h.info.note) + '</span>' : ''}</div>` : '';
+  const gl = h ? `<div class="gl"><span class="jp">${esc(h.info.src)}</span> → <b>${esc(h.info.tr)}</b>${h.info.kind ? ' · ' + esc(h.info.kind) : ''}${h.info.common ? ' · 공통' : ''}${h.info.why ? ' · <span class="why">' + esc(whyText(h.info.why)) + '</span>' : ''}${h.info.note ? '<br><span style="color:var(--tx2)">' + esc(h.info.note) + '</span>' : ''}</div>` : '';
   const seq = ++lookSeq;
   box.hidden = false;
   box.innerHTML = gl + '<div class="hint" style="margin:0">사전 찾는 중…</div>';
@@ -371,10 +401,10 @@ async function showLook(card, s, off, termHit) {
     const f = g.forms[0];
     const others = g.forms.slice(1, 4).map(x => x.word + (x.read && x.read !== f.read ? '【' + x.read + '】' : '')).join(', ');
     return `<div class="ent"><span class="hw jp">${esc(f.word)}</span>${f.read ? `<span class="rd jp">【${esc(f.read)}】</span>` : ''}
-      ${g.why.length ? `<span class="why">${esc((g.why.length > 1 ? g.why.filter(w => w !== 'て형') : g.why).join(' · '))}</span>` : ''}${g.common ? '<span class="cm">★ 자주 쓰임</span>' : ''}
+      ${g.why.length ? `<span class="why">${esc(whyText(g.why))}</span>` : ''}${g.common ? '<span class="cm">★ 자주 쓰임</span>' : ''}
       ${others ? `<div class="rd jp" style="margin:0">${esc(others)}</div>` : ''}
       <div class="mean">${meanHtml(g.glosses)}</div>
-      <div class="ea"><button class="btn sm" data-naver="${esc(f.word)}">네이버</button><button class="btn sm" data-toterm="${esc(g.surf)}" data-base="${esc(f.word)}">용어집에 넣기</button></div></div>`;
+      <div class="ea"><button class="btn sm" data-naver="${esc(f.word)}">네이버</button><button class="btn sm" data-toterm="${esc(g.base || g.surf)}">용어집에 넣기</button></div></div>`;
   }).join('');
   box.innerHTML = gl + `<div class="lh"><b class="jp">「${esc(surf)}」</b><span class="sp"></span>
       <button class="btn sm" data-naver="${esc(surf)}">네이버에서 찾기</button><button class="btn sm ghost" data-a="closelook">닫기</button></div>
@@ -462,7 +492,7 @@ function renderTerms() {
   el.innerHTML = `
     <div class="row" style="margin-bottom:12px"><h2 style="margin:0">용어집</h2><span class="sp"></span>
       <div class="seg2"><button data-sc="work" class="${S.termScope === 'work' ? 'on' : ''}">${esc(work().name)}</button><button data-sc="common" class="${S.termScope === 'common' ? 'on' : ''}">모든 작품 공통</button></div></div>
-    <p class="hint">${S.termScope === 'common' ? '공통 용어는 모든 작품의 번역 화면에 나와요. 자주 쓰는 속어나 말투를 넣어 두세요.' : '이 작품에서만 쓰는 고유명사, 기술 이름, 은어 등을 넣어 두세요.'} 가타카나·히라가나, 전각·반각 차이는 알아서 맞춰 찾아요.</p>
+    <p class="hint">${S.termScope === 'common' ? '공통 용어는 모든 작품의 번역 화면에 나와요. 자주 쓰는 속어나 말투를 넣어 두세요.' : '이 작품에서만 쓰는 고유명사, 기술 이름, 은어 등을 넣어 두세요.'} 가타카나·히라가나, 전각·반각 차이는 알아서 맞춰 찾아요. 동사·형용사는 <b>기본형</b>(しゃぶる, やばい)으로 넣으면 しゃぶってる, やべえ 같은 활용형도 찾아요.</p>
     <div class="box" id="termForm">
       <div class="grid2">
         <div><span class="lbl">원문</span><input type="text" class="jp" id="tSrc" value="${esc(ed ? ed.src : '')}" placeholder="예: マジ"></div>

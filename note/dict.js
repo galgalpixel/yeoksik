@@ -84,6 +84,9 @@ const Dict = (() => {
     r(i, o, ti, TE, why);
   // 구어체: 〜ねえ(ない), 〜えー(〜あい·〜おい 형용사)
   for (const t of ['ねえ', 'ねぇ', 'ねー', 'ねエ']) r(t, 'ない', ALL, ADJ, '부정(구어)');
+  r('なきゃ', 'なければ', ALL, ALL, '~해야(구어)'); r('なくちゃ', 'なくては', ALL, ALL, '~해야(구어)'); r('なくっちゃ', 'なくては', ALL, ALL, '~해야(구어)');
+  r('なけりゃ', 'なければ', ALL, ALL, '~해야(구어)'); r('ないと', 'ない', ALL, ADJ, '~해야');
+  r('くては', 'い', ALL, ADJ, '~하지 않으면'); r('ければ', 'い', ALL, ADJ, '가정');
   const E2A = { え: 'あ', け: 'か', げ: 'が', せ: 'さ', ぜ: 'ざ', て: 'た', で: 'だ', ね: 'な', へ: 'は', べ: 'ば', ぺ: 'ぱ', め: 'ま', れ: 'ら' };
   const E2O = { え: 'お', け: 'こ', げ: 'ご', せ: 'そ', ぜ: 'ぞ', て: 'と', で: 'ど', ね: 'の', へ: 'ほ', べ: 'ぼ', ぺ: 'ぽ', め: 'も', れ: 'ろ' };
   for (const e in E2A) for (const t of ['え', 'ぇ', 'ー']) { r(e + t, E2A[e] + 'い', ALL, ADJ, '구어체(~아이→~에)'); r(e + t, E2O[e] + 'い', ALL, ADJ, '구어체(~오이→~에)'); }
@@ -140,7 +143,7 @@ const Dict = (() => {
         if (seenLine.has(line)) continue;
         if (c.t !== ALL && !(posMask(line) & c.t)) continue;
         seenLine.add(line);
-        found.push({ ...parse(line), len: c.len, surf: c.surf, why: c.why });
+        found.push({ ...parse(line), len: c.len, surf: c.surf, base: c.w, why: c.why });
       }
     }
     found.sort((a, b) => b.len - a.len || a.why.length - b.why.length || b.common - a.common);
@@ -150,7 +153,7 @@ const Dict = (() => {
       const g = f.glosses.join('/');
       const hit = byGloss.get(g);
       if (hit) { if (!hit.forms.some(x => x.word === f.word && x.read === f.read)) hit.forms.push({ word: f.word, read: f.read }); continue; }
-      const grp = { forms: [{ word: f.word, read: f.read }], glosses: f.glosses, common: f.common, len: f.len, surf: f.surf, why: f.why };
+      const grp = { forms: [{ word: f.word, read: f.read }], glosses: f.glosses, common: f.common, len: f.len, surf: f.surf, base: f.base, why: f.why };
       byGloss.set(g, grp); groups.push(grp);
       if (groups.length >= max) break;
     }
