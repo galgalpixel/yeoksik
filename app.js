@@ -877,21 +877,134 @@ function runOcr(note) {
   ocrBusy = ocrBusy.then(() => doOcr(note)).catch(() => {});
   return ocrBusy;
 }
+/* 글자 인식 전처리: 말풍선 테두리·바깥 그림·스크린톤·후리가나를 지우고 글자만 남김 */
+function prepOcr(rect, lang, debug) {
+  let [x, y, w, h] = rect.map(Math.round);
+  x = clamp(x, 0, imgC.width - 1); y = clamp(y, 0, imgC.height - 1);
+  w = Math.min(w, imgC.width - x); h = Math.min(h, imgC.height - y);
+  const N = w * h, src = imgX.getImageData(x, y, w, h).data;
+  const g = new Uint8Array(N), hist = new Uint32Array(256);
+  for (let i = 0; i < N; i++) { const k = i * 4; g[i] = (src[k] * 299 + src[k + 1] * 587 + src[k + 2] * 114) / 1000; hist[g[i]]++; }
+  // 오츠 이진화
+  let sum = 0; for (let t = 0; t < 256; t++) sum += t * hist[t];
+  let sB = 0, wB = 0, best = 0, th = 128;
+  for (let t = 0; t < 256; t++) {
+    wB += hist[t]; if (!wB) continue; const wF = N - wB; if (!wF) break;
+    sB += t * hist[t]; const mB = sB / wB, mF = (sum - sB) / wF, v = wB * wF * (mB - mF) ** 2;
+    if (v > best) { best = v; th = t; }
+  }
+  const dark = new Uint8Array(N); let nd = 0;
+  for (let i = 0; i < N; i++) if (g[i] <= th) { dark[i] = 1; nd++; }
+  if (nd > N * 0.6) { for (let i = 0; i < N; i++) { dark[i] ^= 1; g[i] = 255 - g[i]; } nd = N - nd; } // 어두운 바탕의 흰 글씨
+
+  const stack = new Int32Array(N);
+  // 1) 가장 큰 밝은 덩어리(말풍선 안쪽)를 찾고, 그 안에 갇힌 부분만 글자로 봄
+  const lab = new Int32Array(N); let L = 0, bestL = 0, bestA = 0;
+  for (let i = 0; i < N; i++) {
+    if (dark[i] || lab[i]) continue;
+    L++; let a = 0, sp = 0; lab[i] = L; stack[sp++] = i;
+    while (sp) {
+      const p = stack[--sp]; a++; const px = p % w;
+      if (px > 0 && !dark[p - 1] && !lab[p - 1]) { lab[p - 1] = L; stack[sp++] = p - 1; }
+      if (px < w - 1 && !dark[p + 1] && !lab[p + 1]) { lab[p + 1] = L; stack[sp++] = p + 1; }
+      if (p >= w && !dark[p - w] && !lab[p - w]) { lab[p - w] = L; stack[sp++] = p - w; }
+      if (p < N - w && !dark[p + w] && !lab[p + w]) { lab[p + w] = L; stack[sp++] = p + w; }
+    }
+    if (a > bestA) { bestA = a; bestL = L; }
+  }
+  const out = new Uint8Array(N); // 1 = 말풍선 바깥(테두리에서 닿음)
+  let sp = 0;
+  const seed = p => { if (!out[p] && lab[p] !== bestL) { out[p] = 1; stack[sp++] = p; } };
+  for (let i = 0; i < w; i++) { seed(i); seed(N - w + i); }
+  for (let j = 0; j < h; j++) { seed(j * w); seed(j * w + w - 1); }
+  while (sp) {
+    const p = stack[--sp], px = p % w;
+    if (px > 0) seed(p - 1); if (px < w - 1) seed(p + 1); if (p >= w) seed(p - w); if (p < N - w) seed(p + w);
+  }
+  let darkIn = 0;
+  for (let i = 0; i < N; i++) if (dark[i] && !out[i] && lab[i] !== bestL) darkIn++;
+  const useMask = bestL && darkIn > nd * 0.15 && darkIn > 20;
+  const keep = new Uint8Array(N);
+  for (let i = 0; i < N; i++) keep[i] = dark[i] && (!useMask || !out[i]) ? 1 : 0;
+
+  // 2) 후리가나 지우기: 세로쓰기는 가로 방향, 가로쓰기는 세로 방향으로 잉크를 투영해서
+  //    본문 줄보다 훨씬 가는 줄이 본문 줄 바로 옆에 붙어 있으면 후리가나로 봄
+  if (/^(jpn|chi)/.test(lang)) {
+    const vert0 = lang.endsWith('_vert'), len = vert0 ? w : h;
+    const prof = new Uint32Array(len);
+    for (let j = 0; j < h; j++) for (let i = 0; i < w; i++) if (keep[j * w + i]) prof[vert0 ? i : j]++;
+    const runs = []; let st = -1;
+    for (let k = 0; k <= len; k++) {
+      const on = k < len && prof[k] > 0;
+      if (on && st < 0) st = k;
+      if (!on && st >= 0) { runs.push({ a: st, b: k - 1, w: k - st }); st = -1; }
+    }
+    const maxW = Math.max(0, ...runs.map(q => q.w));
+    const mains = runs.filter(q => q.w >= maxW * 0.6);
+    const mainW = mains.length ? mains.map(q => q.w).sort((a, b) => a - b)[Math.floor(mains.length / 2)] : 0;
+    for (const q of runs) {
+      if (!mainW || q.w >= mainW * 0.6) continue;
+      const near = mains.some(m => Math.min(Math.abs(q.a - m.b), Math.abs(m.a - q.b)) <= mainW * 0.35);
+      if (!near) continue;
+      for (let j = 0; j < h; j++) for (let i = 0; i < w; i++) { const k = vert0 ? i : j; if (k >= q.a && k <= q.b) keep[j * w + i] = 0; }
+    }
+  }
+
+  // 3) 획을 글자 단위로 묶어 크기를 재고, 작은 점(노이즈)과 후리가나를 지움
+  const r = Math.max(2, Math.round(Math.min(w, h) * 0.012));
+  const dil = new Uint8Array(N);
+  for (let j = 0; j < h; j++) for (let i = 0; i < w; i++) {
+    if (!keep[j * w + i]) continue;
+    for (let dj = -r; dj <= r; dj++) { const yy = j + dj; if (yy < 0 || yy >= h) continue;
+      for (let di = -r; di <= r; di++) { const xx = i + di; if (xx >= 0 && xx < w) dil[yy * w + xx] = 1; } }
+  }
+  const blab = new Int32Array(N), blobs = [];
+  for (let i = 0; i < N; i++) {
+    if (!dil[i] || blab[i]) continue;
+    const b = { x0: w, y0: h, x1: 0, y1: 0, ink: 0 }; blobs.push(b); const id = blobs.length;
+    sp = 0; blab[i] = id; stack[sp++] = i;
+    while (sp) {
+      const p = stack[--sp], px = p % w, py = (p / w) | 0;
+      if (px < b.x0) b.x0 = px; if (px > b.x1) b.x1 = px; if (py < b.y0) b.y0 = py; if (py > b.y1) b.y1 = py;
+      if (keep[p]) b.ink++;
+      for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+        const nx = px + dx, ny = py + dy; if (nx < 0 || ny < 0 || nx >= w || ny >= h) continue;
+        const q = ny * w + nx; if (dil[q] && !blab[q]) { blab[q] = id; stack[sp++] = q; }
+      }
+    }
+  }
+  for (const b of blobs) b.s = Math.max(b.x1 - b.x0, b.y1 - b.y0) - 2 * r + 1;
+  const sizes = blobs.filter(b => b.ink > 8).map(b => b.s).sort((a, b) => a - b);
+  const main = sizes.length ? sizes[Math.floor(sizes.length * 0.75)] : Math.min(w, h) / 4;
+  const drop = new Uint8Array(blobs.length + 1);
+  blobs.forEach((b, k) => {
+    if (b.ink < 4) { drop[k + 1] = 1; return; }
+  });
+
+  // 4) 글자만 남긴 그림을 글자 높이 약 50px이 되도록 키워서 넘김
+  const id = new ImageData(w, h), d = id.data;
+  for (let i = 0; i < N; i++) {
+    const on = dil[i] && !drop[blab[i]] && g[i] < 235 && (keep[i] || (dark[i] ? false : (useMask ? !out[i] : true)));
+    const v = on ? g[i] : 255;
+    d[i * 4] = d[i * 4 + 1] = d[i * 4 + 2] = v; d[i * 4 + 3] = 255;
+  }
+  const tmp = document.createElement('canvas'); tmp.width = w; tmp.height = h; tmp.getContext('2d').putImageData(id, 0, 0);
+  const sc = clamp(50 / Math.max(main, 1), 1, 4), pad = 24;
+  const c = document.createElement('canvas');
+  c.width = Math.round(w * sc) + pad * 2; c.height = Math.round(h * sc) + pad * 2;
+  const cx = c.getContext('2d');
+  cx.fillStyle = '#fff'; cx.fillRect(0, 0, c.width, c.height);
+  cx.imageSmoothingQuality = 'high';
+  cx.drawImage(tmp, pad, pad, w * sc, h * sc);
+  return c;
+}
 async function doOcr(note) {
   if (!note.rect || !S.cur || !S.cur.notes.includes(note)) return;
   if (!navigator.onLine && !ocrWorker) { toast('글자 인식은 처음 한 번 인터넷 연결이 필요해요'); return; }
   const lang = S.settings.ocrLang;
   try {
     const w = await getOcr(lang);
-    const [x, y, rw, rh] = note.rect;
-    const sc = clamp(1400 / Math.max(rw, rh), 1, 3), pad = 16;
-    const c = document.createElement('canvas');
-    c.width = Math.round(rw * sc) + pad * 2; c.height = Math.round(rh * sc) + pad * 2;
-    const cx = c.getContext('2d');
-    cx.fillStyle = '#fff'; cx.fillRect(0, 0, c.width, c.height);
-    cx.imageSmoothingQuality = 'high';
-    cx.filter = 'grayscale(1) contrast(1.2)';
-    cx.drawImage(imgC, x, y, rw, rh, pad, pad, rw * sc, rh * sc);
+    const c = prepOcr(note.rect, lang);
     toast(`${note.n}번 글자 읽는 중…`, 60000);
     const { data } = await w.recognize(c);
     note.src = cleanOcr(data.text, lang);
