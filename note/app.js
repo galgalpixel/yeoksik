@@ -209,16 +209,16 @@ function parseText(text) {
   return segs.filter(s => s.src.trim() || s.tr);
 }
 function addSegs(list) {
-  const d = draft(); let auto = 0;
+  const d = draft(); let auto = 0; const batch = Date.now();
   for (const x of list) {
-    const seg = { id: uid(), src: x.src.trim(), tr: x.tr || '', charId: '', done: false, from: '', meta: x.meta || null };
+    const seg = { id: uid(), src: x.src.trim(), tr: x.tr || '', charId: '', done: false, from: '', meta: x.meta || null, batch };
     if (!seg.tr) {
       const best = similar(seg.src, '', S.cur, 1)[0];
       if (best && best.sc === 1) { seg.tr = best.e.tr; seg.charId = best.e.charId || ''; seg.from = 'tm'; auto++; }
     }
     d.segs.push(seg);
   }
-  saveDraft(); renderWork();
+  saveDraft(); renderWork(); window.scrollTo(0, 0);
   toast(`${list.length}줄을 넣었어요` + (auto ? ` · ${auto}줄은 예전 번역으로 채웠어요` : ''), 3000);
 }
 $('#addSrc').addEventListener('click', () => {
@@ -250,7 +250,9 @@ function renderWork() {
     $('#segs').innerHTML = `<div class="empty">위의 <b>원문 넣기</b>를 열어 대사를 붙여 넣거나 TXT를 불러오세요.<br>용어집과 번역 기록이 쌓일수록 옆에서 더 많이 도와줘요.</div>`;
     $('#inBox').open = true; return;
   }
-  $('#segs').innerHTML = segs.map((s, i) => segHtml(s, i)).join('');
+  // 최근에 넣은 묶음이 위로, 한 묶음 안에서는 원래 순서대로
+  const order = segs.map((s, i) => [s, i]).sort((a, b) => (b[0].batch || 0) - (a[0].batch || 0) || a[1] - b[1]);
+  $('#segs').innerHTML = order.map(([s, i]) => segHtml(s, i)).join('');
 }
 function segHtml(s, i) {
   const chars = charsOf(S.cur);
