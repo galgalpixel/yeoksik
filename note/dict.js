@@ -135,15 +135,15 @@ const Dict = (() => {
     const need = new Set(cands.filter(c => c.k).map(c => shardOf(c.k)));
     const idx = new Map();
     await Promise.all([...need].map(async i => idx.set(i, await loadShard(i))));
-    const found = [], seenLine = new Set();
+    const found = [], seenLine = new Map();
     for (const c of cands) {
       if (!c.k) continue;
       const lines = idx.get(shardOf(c.k)).get(c.k); if (!lines) continue;
       for (const line of lines) {
-        if (seenLine.has(line)) continue;
         if (c.t !== ALL && !(posMask(line) & c.t)) continue;
-        seenLine.add(line);
-        found.push({ ...parse(line), len: c.len, surf: c.surf, base: c.w, why: c.why });
+        if (seenLine.has(line)) { seenLine.get(line).lens.add(c.len); continue; }
+        const item = { ...parse(line), len: c.len, lens: new Set([c.len]), surf: c.surf, base: c.w, why: c.why };
+        seenLine.set(line, item); found.push(item);
       }
     }
     found.sort((a, b) => b.len - a.len || a.why.length - b.why.length || b.common - a.common);
@@ -152,8 +152,8 @@ const Dict = (() => {
     for (const f of found) {
       const g = f.glosses.join('/');
       const hit = byGloss.get(g);
-      if (hit) { if (!hit.forms.some(x => x.word === f.word && x.read === f.read)) hit.forms.push({ word: f.word, read: f.read }); continue; }
-      const grp = { forms: [{ word: f.word, read: f.read }], glosses: f.glosses, common: f.common, len: f.len, surf: f.surf, base: f.base, why: f.why };
+      if (hit) { for (const L of f.lens) hit.lens.add(L); if (!hit.forms.some(x => x.word === f.word && x.read === f.read)) hit.forms.push({ word: f.word, read: f.read }); continue; }
+      const grp = { forms: [{ word: f.word, read: f.read }], glosses: f.glosses, common: f.common, len: f.len, lens: new Set(f.lens), surf: f.surf, base: f.base, why: f.why };
       byGloss.set(g, grp); groups.push(grp);
       if (groups.length >= max) break;
     }

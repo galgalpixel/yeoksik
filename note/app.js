@@ -464,24 +464,61 @@ function myEntHtml(h, src) {
     <div class="ea"><button class="btn sm" data-naver="${esc(i.src)}">네이버</button>${i.type === 'term' ? `<button class="btn sm" data-editterm="${i.id}">용어 고치기</button>` : ''}</div></div>`;
 }
 let lookSeq = 0;
-async function showLook(card, s, off, termHit) {
+/* 낱말 뒤의 조사 찾기: 형태소 분석이 준비돼 있으면 그 결과(조사인지)를 따르고,
+   아니면 그 자리에서 더 긴 낱말이 사전에 있는지로 판단 (もらえれば의 も를 조사로 보지 않게) */
+async function particleAfter(src, we) {
+  const cand = particleAt(src, we); if (!cand) return null;
+  const toks = Yomi.tokens(src);
+  if (toks) {
+    const t = toks.find(x => x.s === we);
+    if (!t || t.pos !== '助詞' || t.pd1 === '接続助詞') return null;
+    // 붙어 나오는 조사는 묶어서 (には, では, って…)
+    let e = t.e; for (const x of toks) if (x.s === e && x.pos === '助詞' && x.pd1 !== '接続助詞') e = x.e;
+    const p = src.slice(we, e), known = PARTICLES.find(([q]) => q === p);
+    return { p, m: known ? known[1] : cand.p === p ? cand.m : (cand.m + ' 등') };
+  }
+  try { const nx = await Dict.lookup(src.slice(we), 1); if (nx[0] && nx[0].len > cand.p.length) return null; } catch (e) {}
+  return cand;
+}
+async function showLook(card, s, off, termHit, range) {
   const box = $('.look', card); if (!box) return;
   const text = s.src.slice(off);
-  if (!text.trim() || /^[\s\p{P}\p{S}]/u.test(text)) { box.hidden = true; return; }
+  if (!text.trim() || (!range && /^[\s\p{P}\p{S}]/u.test(text))) { box.hidden = true; return; }
   const hits = findTerms(s.src, patternsFor(S.cur, s.charId));
   // 내 용어집에 있는 말(활용형 포함)이면 그 낱말 단위를 그대로 씀
-  const h = termHit || hits.find(x => off >= x.s && off < x.e);
+  let h = termHit || hits.find(x => off >= x.s && off < x.e);
+  if (range && h && (h.s !== range.s || h.e !== range.e)) h = null;
   const mine = h ? myEntHtml(h, s.src) : '';
   const seq = ++lookSeq;
   box.hidden = false;
-  box.innerHTML = mine + '<div class="hint" style="margin:0">사전 찾는 중…</div>';
+  if (!range) box.innerHTML = mine + '<div class="hint" style="margin:0">사전 찾는 중…</div>';
+  const from = range ? range.s : h ? h.s : off;
   let groups = [], failed = false;
-  try { groups = await Dict.lookup(s.src.slice(h ? h.s : off)); } catch (err) { failed = true; }
+  try {
+    if (range) groups = await Dict.lookup(s.src.slice(range.s, range.e)); // 직접 고른 범위 안에서만
+    else {
+      groups = await Dict.lookup(s.src.slice(from));
+      // 형태소 분석이 준비돼 있으면 낱말 경계에서 끝나는 가장 긴 뜻을 고름 (犯らせても → 犯らせて + もらえれば)
+      const toks = !h && Yomi.tokens(s.src);
+      if (toks && groups.length) {
+        const ends = new Set(toks.map(t => t.e)); ends.add(s.src.length);
+        const lens = [...new Set(groups.flatMap(g => [...(g.lens || [g.len])]))].filter(L => ends.has(from + L));
+        const best = lens.length ? Math.max(...lens) : 0;
+        if (best && best !== groups[0].len) groups = await Dict.lookup(s.src.slice(from, from + best));
+      }
+    }
+  } catch (err) { failed = true; }
+  { // 고른 길이와 딱 맞는 뜻을 먼저
+    const L = range ? range.e - range.s : groups[0] ? groups[0].len : 0;
+    groups = groups.filter(g => g.len === L).concat(groups.filter(g => g.len !== L));
+  }
   if (seq !== lookSeq) return;
   // 누른 낱말과 뒤에 붙은 조사를 원문에서 따로 표시
-  const ws = h ? h.s : off, we = h ? h.e : groups[0] ? ws + groups[0].len : off + 1;
+  const ws = from, we = range ? range.e : h ? h.e : groups[0] ? ws + groups[0].len : off + 1;
   const surf = s.src.slice(ws, we);
-  const part = (h || groups[0]) ? particleAt(s.src, we) : null;
+  const part = await particleAfter(s.src, we);
+  if (seq !== lookSeq) return;
+  box.dataset.ws = ws; box.dataset.we = we;
   const srcEl = $('.src', card);
   if (srcEl) srcEl.innerHTML = srcHtml(s.src, hits, { s: ws, e: we, ps: we, pe: part ? we + part.p.length : 0 });
   const ents = groups.map(g => {
@@ -489,14 +526,20 @@ async function showLook(card, s, off, termHit) {
     const others = g.forms.slice(1, 4).map(x => x.word + (x.read && x.read !== f.read ? '【' + x.read + '】' : '')).join(', ');
     return `<div class="ent"><span class="hw jp">${esc(f.word)}</span>${f.read ? `<span class="rd jp">【${esc(f.read)}】</span>` : ''}
       ${g.why.length ? `<span class="why">${esc(whyText(g.why))}</span>` : ''}${g.common ? '<span class="cm">★ 자주 쓰임</span>' : ''}
+      ${range && g.len !== range.e - range.s ? `<span class="cm" style="color:var(--tx3)">앞 ${g.len}글자만</span>` : ''}
       ${others ? `<div class="rd jp" style="margin:0">${esc(others)}</div>` : ''}
       <div class="mean">${meanHtml(g.glosses)}</div>
-      <div class="ea"><button class="btn sm" data-naver="${esc(f.word)}">네이버</button><button class="btn sm" data-toterm="${esc(g.base || g.surf)}">용어집에 넣기</button></div></div>`;
+      <div class="ea"><button class="btn sm" data-naver="${esc(f.word)}">네이버</button><button class="btn sm" data-toterm="${esc(g.len === we - ws ? (g.base || g.surf) : surf)}">용어집에 넣기</button></div></div>`;
   }).join('');
   const none = failed ? '<div class="hint" style="margin:6px 0 0">사전 파일을 받지 못했어요. 인터넷에 연결하거나 설정·백업 탭에서 사전을 미리 내려받아 주세요.</div>'
-    : h ? '' : '<div class="hint" style="margin:0">사전에 없는 말이에요. 속어·신조어라면 네이버에서 찾아보고 기본형으로 용어집에 넣어 두세요. 그다음부터는 활용형도 찾아요.</div>';
+    : h ? '' : `<div class="hint" style="margin:0">사전에 없는 말이에요. 속어·신조어라면 네이버에서 찾아보고 기본형으로 용어집에 넣어 두세요. 그다음부터는 활용형도 찾아요.</div>
+      <div class="ea"><button class="btn sm" data-toterm="${esc(surf)}">「${esc(surf)}」 용어집에 넣기</button></div>`;
   box.innerHTML = `<div class="lh"><b class="jp">「${esc(surf)}」</b>${part ? `<span class="pt"><span class="jp">＋${esc(part.p)}</span> 조사 · ${esc(part.m)}</span>` : ''}<span class="sp"></span>
       <button class="btn sm" data-naver="${esc(surf)}">네이버에서 찾기</button><button class="btn sm ghost" data-a="closelook">닫기</button></div>
+    <div class="rng"><span>범위 조절</span>
+      <button class="btn sm" data-rg="s-" title="앞으로 한 글자 늘리기">◀ 앞</button><button class="btn sm" data-rg="s+" title="앞에서 한 글자 줄이기">앞 ▶</button>
+      <span class="jp rsurf">${esc(surf)}</span>
+      <button class="btn sm" data-rg="e-" title="뒤에서 한 글자 줄이기">◀ 뒤</button><button class="btn sm" data-rg="e+" title="뒤로 한 글자 늘리기">뒤 ▶</button></div>
     ${mine}${ents || none}
     ${ents ? '<div class="foot">사전 뜻은 영어로 나와요 · 사전 데이터: <a href="https://www.edrdg.org/edrdg/licence.html" target="_blank" rel="noopener">JMdict/EDICT (EDRDG, CC BY-SA 4.0)</a></div>' : ''}`;
 }
@@ -509,6 +552,18 @@ $('#segs').addEventListener('click', e => {
     lastSel = tt.dataset.toterm;
     if (slot.innerHTML) slot.innerHTML = '';
     $('[data-a="addterm"]', card).click();
+    return;
+  }
+  const rg = e.target.closest('[data-rg]');
+  if (rg) {
+    const box = rg.closest('.look'), card = rg.closest('.seg'), sg = segOf(rg); if (!sg) return;
+    let ws = +box.dataset.ws, we = +box.dataset.we; const n = sg.src.length, k = rg.dataset.rg;
+    const step = (i, d) => { i += d; if (d < 0 && /[\udc00-\udfff]/.test(sg.src[i] || '')) i--; if (d > 0 && /[\udc00-\udfff]/.test(sg.src[i] || '')) i++; return i; };
+    if (k === 's-' && ws > 0) ws = step(ws, -1);
+    if (k === 's+' && ws < we - 1) ws = step(ws, 1);
+    if (k === 'e-' && we > ws + 1) we = step(we, -1);
+    if (k === 'e+' && we < n) we = step(we, 1);
+    showLook(card, sg, ws, null, { s: ws, e: Math.min(we, n) });
     return;
   }
   const et = e.target.closest('[data-editterm]');

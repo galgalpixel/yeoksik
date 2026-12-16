@@ -105,5 +105,20 @@ const Yomi = (() => {
     cache.set(text, res);
     return res;
   }
-  return { load, hangul, ready: () => !!tk, kanaToHangul };
+  // 낱말 경계: [{s, e, pos, pd1, surf}] (원문 글자 위치)
+  const tokCache = new Map();
+  function tokens(text) {
+    if (!tk) return null;
+    if (tokCache.has(text)) return tokCache.get(text);
+    const out = []; let p = 0;
+    for (const t of tk.tokenize(text)) {
+      const i = text.indexOf(t.surface_form, p); if (i < 0) continue;
+      out.push({ s: i, e: i + t.surface_form.length, pos: t.pos, pd1: t.pos_detail_1, surf: t.surface_form });
+      p = i + t.surface_form.length;
+    }
+    if (tokCache.size > 500) tokCache.clear();
+    tokCache.set(text, out);
+    return out;
+  }
+  return { load, hangul, tokens, ready: () => !!tk, kanaToHangul };
 })();
