@@ -862,6 +862,22 @@ async function addReading(t, quiet) {
   if (add.length && S.tab === 'work') renderWork();
   return add.length > 0;
 }
+const termSel = new Set(); let termPick = false;
+function visibleTerms() {
+  const scopeId = S.termScope === 'common' ? COMMON : S.cur;
+  const q = norm(S.termQ);
+  const hit = t => !q || norm(t.src + ' ' + (t.alts || []).join(' ')).includes(q) || norm(t.tr).includes(q) || norm(t.note || '').includes(q) || norm(t.kind || '').includes(q);
+  return S.terms.filter(t => t.workId === scopeId && hit(t));
+}
+function termPickBar() {
+  const here = S.termScope === 'common' ? COMMON : S.cur;
+  const dests = [[COMMON, '모든 작품 공통'], ...S.works.map(w => [w.id, w.name])].filter(([id]) => id !== here);
+  return `<div class="selbar" id="termPickBar"><b>${termSel.size}개 선택</b>
+    <button class="btn sm" data-tp="all">보이는 것 모두 선택</button><button class="btn sm" data-tp="none">선택 해제</button>
+    <span class="sp"></span>
+    <select id="termMove" style="width:auto"><option value="">다른 곳으로 옮기기…</option>${dests.map(([id, n]) => `<option value="${id}">${id === COMMON ? '🌐 ' : '📘 '}${esc(n)}</option>`).join('')}</select>
+    <button class="btn sm danger" data-tp="del">지우기</button><button class="btn sm pri" data-tp="done">선택 끝</button></div>`;
+}
 function termListHtml() {
   const scopeId = S.termScope === 'common' ? COMMON : S.cur;
   const q = norm(S.termQ);
@@ -869,7 +885,8 @@ function termListHtml() {
   const list = S.terms.filter(t => t.workId === scopeId && hit(t)).sort((a, b) => a.src.localeCompare(b.src, 'ja'));
   const other = q ? S.terms.filter(t => t.workId === (scopeId === COMMON ? S.cur : COMMON) && hit(t)).length : 0;
   return (q ? `<p class="hint" style="margin:4px 2px 8px">${list.length}개 찾음${other ? ` · ${S.termScope === 'common' ? '이 작품' : '공통'} 용어집에도 ${other}개 있어요` : ''}</p>` : '') +
-    (list.length ? list.map(t => `<div class="item" data-t="${t.id}">
+    (list.length ? list.map(t => `<div class="item${termPick && termSel.has(t.id) ? ' picked' : ''}" data-t="${t.id}">
+      ${termPick ? `<input type="checkbox" class="tpick"${termSel.has(t.id) ? ' checked' : ''}>` : ''}
       <div class="a"><span class="jp">${esc(t.src)}</span>${(t.alts || []).length ? ` <span class="m jp">(${esc(t.alts.join(', '))})</span>` : ''}<span class="arrow">→</span><b>${esc(t.tr)}</b>${t.note ? `<div class="m">${esc(t.note)}</div>` : ''}</div>
       ${t.kind ? `<span class="k">${esc(t.kind)}</span>` : ''}</div>`).join('') : `<div class="empty">${q ? '찾는 용어가 없어요.' : '아직 용어가 없어요.'}</div>`);
 }
@@ -899,13 +916,37 @@ function renderTerms() {
       <p class="hint">사전 창의 <b>이 범위로 확정</b>으로 정한 낱말이에요. 이 작품에서 이 말이 나오면 이 범위로 끊어 읽어요.</p>
       <div class="chips">${units().map(u => `<span class="chip jp">${esc(u)} <button class="x" data-unitdel="${esc(u)}" style="border:0;background:none;color:var(--tx3);cursor:pointer">✕</button></span>`).join('')}</div></details>` : ''}
     <input type="search" id="tQ" placeholder="원문·번역(한국어)·메모로 찾기" value="${esc(S.termQ)}" style="margin:4px 0 8px">
+    <div class="row" style="margin:0 0 6px"><span class="sp"></span><button class="btn sm${termPick ? ' pri' : ''}" id="termPickBtn">${termPick ? '선택 중' : '여러 개 선택'}</button></div>
+    ${termPick ? termPickBar() : ''}
     <div class="list" id="termList">${termListHtml()}</div>`;
 }
 $('#tab-terms').addEventListener('click', async e => {
   const ud = e.target.closest('[data-unitdel]');
   if (ud) { const w = work(); w.units = units().filter(x => x !== ud.dataset.unitdel); await DB.put('works', w); renderTerms(); return; }
   const sc = e.target.closest('[data-sc]');
-  if (sc) { S.termScope = sc.dataset.sc; S.editTerm = null; renderTerms(); return; }
+  if (sc) { S.termScope = sc.dataset.sc; S.editTerm = null; termSel.clear(); renderTerms(); return; }
+  if (e.target.id === 'termPickBtn') { termPick = !termPick; termSel.clear(); renderTerms(); return; }
+  const tp = e.target.closest('[data-tp]');
+  if (tp) {
+    const k = tp.dataset.tp;
+    if (k === 'all') visibleTerms().forEach(t => termSel.add(t.id));
+    else if (k === 'none') termSel.clear();
+    else if (k === 'done') { termPick = false; termSel.clear(); }
+    else if (k === 'del') {
+      if (!termSel.size) { toast('지울 용어를 먼저 고르세요'); return; }
+      if (!confirm(`고른 용어 ${termSel.size}개를 지울까요? 되돌릴 수 없어요.`)) return;
+      for (const id of termSel) await DB.del('terms', id);
+      S.terms = S.terms.filter(t => !termSel.has(t.id)); const n = termSel.size; termSel.clear(); updCounts(); toast(`${n}개를 지웠어요`);
+    }
+    renderTerms(); return;
+  }
+  if (termPick) {
+    const row = e.target.closest('[data-t]'); if (!row) return;
+    const id = row.dataset.t; if (termSel.has(id)) termSel.delete(id); else termSel.add(id);
+    row.classList.toggle('picked', termSel.has(id)); const cb = $('.tpick', row); if (cb) cb.checked = termSel.has(id);
+    const b = $('#termPickBar b'); if (b) b.textContent = `${termSel.size}개 선택`;
+    return;
+  }
   const it = e.target.closest('[data-t]');
   if (it) { S.editTerm = it.dataset.t; renderTerms(); $('#termForm').scrollIntoView({ block: 'nearest' }); $('#tTr').focus(); return; }
   const id = e.target.id;
@@ -933,6 +974,18 @@ $('#tab-terms').addEventListener('click', async e => {
     let n = 0; for (const t of add) if (await addReading(t, true)) n++;
     if (n) { renderTerms(); toast(`${add.length}개를 추가했어요 · 한자 용어 ${n}개는 읽기(가나)로 써도 찾게 했어요`, 3500); }
   }
+});
+$('#tab-terms').addEventListener('change', async e => {
+  if (e.target.id !== 'termMove' || !e.target.value) return;
+  const to = e.target.value; e.target.value = '';
+  if (!termSel.size) { toast('옮길 용어를 먼저 고르세요'); return; }
+  const name = to === COMMON ? '모든 작품 공통' : (S.works.find(w => w.id === to) || {}).name;
+  const moving = S.terms.filter(t => termSel.has(t.id));
+  const dup = moving.filter(t => S.terms.some(x => x !== t && x.workId === to && norm(x.src) === norm(t.src))).length;
+  if (!confirm(`고른 용어 ${moving.length}개를 '${name}'(으)로 옮길까요?` + (dup ? `\n그중 ${dup}개는 옮길 곳에 같은 원문의 용어가 이미 있어요. 둘 다 남겨요.` : ''))) return;
+  for (const t of moving) { t.workId = to; await DB.put('terms', t); }
+  termSel.clear(); termPick = false; updCounts(); renderTerms();
+  toast(`${moving.length}개를 '${name}'(으)로 옮겼어요`);
 });
 $('#tab-terms').addEventListener('input', e => {
   if (e.target.id === 'tQ') { S.termQ = e.target.value; later('tq', () => { $('#termList').innerHTML = termListHtml(); }, 150); }
@@ -1141,7 +1194,7 @@ function renderWorkSel() {
 }
 $('#workSel').addEventListener('change', e => { if (e.target.value === '__new') newWork(); else switchWork(e.target.value); });
 function switchWork(id) {
-  S.cur = id; S.editTerm = null; S.tmChar = ''; S.tmLimit = 150;
+  S.cur = id; S.editTerm = null; S.tmChar = ''; S.tmLimit = 150; termSel.clear();
   saveSettings(); renderWorkSel(); updCounts(); renderTab();
 }
 function updCounts() {
