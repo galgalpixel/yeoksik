@@ -1007,7 +1007,7 @@ function renderSet() {
     <div class="box">
       <p class="hint">번역 화면에서 줄마다 <b>✦ AI 번역</b>을 누를 때만 번역 초안을 받아요. 그 줄의 용어집, 말하는 사람의 말투 메모, 비슷한 예전 번역, 앞뒤 대사를 같이 보내서 내 방식에 가깝게 번역하게 해요.</p>
       <span class="lbl">Gemini API 키</span>
-      <div class="row"><input type="password" id="aiKey" value="${esc(S.settings.aiKey || '')}" placeholder="AIza로 시작하는 키를 붙여 넣으세요" autocomplete="off" style="flex:1;min-width:180px"><button class="btn" id="aiShow">보기</button><button class="btn pri" id="aiTest">연결 확인</button></div>
+      <div class="row"><input type="password" id="aiKey" value="${esc(S.settings.aiKey || '')}" placeholder="AQ. 또는 AIza로 시작하는 키를 붙여 넣으세요" autocomplete="off" style="flex:1;min-width:180px"><button class="btn" id="aiShow">보기</button><button class="btn pri" id="aiTest">연결 확인</button></div>
       <span class="lbl">모델</span>
       <select id="aiModel">${S.settings.aiModel ? `<option value="${esc(S.settings.aiModel)}">${esc(S.settings.aiModel)}</option>` : '<option value="">(연결 확인을 누르면 목록이 나와요)</option>'}</select>
       <p class="hint" id="aiStat" style="margin:8px 0 0"></p>
