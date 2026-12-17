@@ -96,6 +96,32 @@ function patternsFor(workId, charId) {
   if (ch) for (const p of ch.phrases || []) add(p.src, { type: 'phrase', id: ch.id + p.src, src: p.src, tr: p.tr, kind: ch.name + '의 표현' });
   return pats;
 }
+/* 한 줄의 용어 표시: 자동으로 찾은 것 중
+   ① 형태소 분석상 낱말 중간에서 끊기는 활용형·짧은 가나(つき合い 속의 つき)는 빼고
+   ② 직접 확정한 더 긴 낱말 범위 안에 든 것도 빼고
+   ③ 사용자가 지운 표시도 뺌 */
+function unitRanges(src) {
+  const { n, map } = normMap(src, true), out = [];
+  for (const u of (work() && work().units) || []) { let i = n.indexOf(u); while (i >= 0) { out.push([map[i], map[i + u.length]]); i = n.indexOf(u, i + 1); } }
+  return out;
+}
+const hideKey = h => `${h.info.type}:${h.info.id}@${h.s}`;
+function segHits(s) {
+  let hits = findTerms(s.src, patternsFor(S.cur, s.charId));
+  const toks = Yomi.tokens(s.src);
+  if (toks) {
+    const starts = new Set(toks.map(t => t.s)), ends = new Set(toks.map(t => t.e));
+    hits = hits.filter(h => {
+      const surf = s.src.slice(h.s, h.e);
+      const weak = h.info.why || /^[\u3041-\u30ff\u30fc]{1,3}$/.test(surf);
+      return !weak || (starts.has(h.s) && ends.has(h.e));
+    });
+  }
+  const ur = unitRanges(s.src);
+  if (ur.length) hits = hits.filter(h => !ur.some(([a, b]) => a <= h.s && h.e <= b && b - a > h.e - h.s));
+  if ((s.hide || []).length) hits = hits.filter(h => !s.hide.includes(hideKey(h)));
+  return hits;
+}
 const INFL_END = /[うくぐすつぬぶむるい]$/;
 const A2E = { か: 'け', が: 'げ', さ: 'せ', ざ: 'ぜ', た: 'て', だ: 'で', な: 'ね', ば: 'べ', ま: 'め', ら: 'れ', あ: 'え',
   こ: 'け', ご: 'げ', そ: 'せ', ぞ: 'ぜ', と: 'て', ど: 'で', の: 'ね', ぼ: 'べ', も: 'め', ろ: 'れ', お: 'え' };
@@ -338,7 +364,7 @@ function aiBoxHtml(s) {
 }
 function aiPrompt(s) {
   const d = draft(), i = d.segs.indexOf(s), w = work();
-  const hits = findTerms(s.src, patternsFor(S.cur, s.charId));
+  const hits = segHits(s);
   const seen = new Set(), gl = [];
   for (const h of hits) { const k = h.info.type + h.info.id; if (seen.has(k)) continue; seen.add(k); gl.push(`- ${h.info.src} → ${h.info.tr}${h.info.note ? ' (' + h.info.note + ')' : ''}${h.info.why ? ' [원문에서는 「' + s.src.slice(h.s, h.e) + '」로 활용됨]' : ''}`); }
   const ch = s.charId && S.chars.find(c => c.id === s.charId);
@@ -406,17 +432,22 @@ function yomiHtml(text) {
 function fillYomi() {
   if (S.settings.yomi === false || Yomi.ready()) return;
   Yomi.load().then(() => {
-    for (const card of $$('.seg')) { const sg = segOf(card); const y = $('.yomi', card); if (sg && y) { y.classList.remove('wait'); y.textContent = Yomi.hangul(sg.src); } }
+    const act = document.activeElement;
+    for (const card of $$('.seg')) {
+      const sg = segOf(card); if (!sg) continue;
+      if (act && card.contains(act)) { const y = $('.yomi', card); if (y) { y.classList.remove('wait'); y.textContent = Yomi.hangul(sg.src); } }
+      else rerenderSeg(sg.id); // 낱말 경계를 알게 됐으니 용어 표시도 다시
+    }
   }).catch(() => { for (const y of $$('.seg .yomi.wait')) y.textContent = '발음 데이터를 받지 못했어요. 인터넷에 연결된 상태에서 한 번 열어 주세요.'; });
 }
 function segHtml(s, i) {
   const chars = charsOf(S.cur);
-  const hits = findTerms(s.src, patternsFor(S.cur, s.charId));
+  const hits = segHits(s);
   const src = srcHtml(s.src, hits);
   const seen = new Set(), chips = [];
   hits.forEach((h, k) => {
     const key = h.info.type + h.info.id + (h.info.why ? s.src.slice(h.s, h.e) : ''); if (seen.has(key)) return; seen.add(key);
-    chips.push(`<span class="chip ${h.info.type === 'name' ? 'name' : ''}" data-h="${k}"><span class="jp">${esc(h.info.src)}</span><span class="arrow">→</span><b>${esc(h.info.tr)}</b>${h.info.kind ? `<small>${esc(h.info.kind)}</small>` : ''}${h.info.why ? `<small>${esc(s.src.slice(h.s, h.e))}: ${esc(whyText(h.info.why))}</small>` : ''}</span>`);
+    chips.push(`<span class="chip ${h.info.type === 'name' ? 'name' : ''}" data-h="${k}"><button class="chx" data-hide="${k}" title="이 줄에서 이 표시 지우기">✕</button><span class="jp">${esc(h.info.src)}</span><span class="arrow">→</span><b>${esc(h.info.tr)}</b>${h.info.kind ? `<small>${esc(h.info.kind)}</small>` : ''}${h.info.why ? `<small>${esc(s.src.slice(h.s, h.e))}: ${esc(whyText(h.info.why))}</small>` : ''}</span>`);
   });
   const ch = s.charId && S.chars.find(c => c.id === s.charId);
   const sims = similar(s.src, s.charId, S.cur, 4).filter(({ e, sc }) => !(sc === 1 && e.tr === (s.tr || '').trim())).slice(0, 3);
@@ -440,7 +471,7 @@ function segHtml(s, i) {
     <div class="src jp">${src}</div>
     ${yomiHtml(s.src)}
     <div class="look" hidden></div>
-    ${chips.length ? `<div class="chips">${chips.join('')}</div>` : ''}
+    ${chips.length || (s.hide || []).length ? `<div class="chips">${chips.join('')}${(s.hide || []).length ? `<button class="chip unhide" data-a="unhide">지운 표시 ${s.hide.length}개 되살리기</button>` : ''}</div>` : ''}
     ${ch && (ch.speech || '').trim() ? `<div class="speech"><b>${esc(ch.name)}</b> ${esc(ch.speech)}</div>` : ''}
     ${simHtml ? `<div class="sims">${simHtml}</div>` : ''}
     <textarea class="tr" rows="2" placeholder="번역">${esc(s.tr)}</textarea>
@@ -487,8 +518,14 @@ $('#segs').addEventListener('click', async e => {
     const card = e.target.closest('.seg'); if (!card) return;
     const cb = $('.pick', card); cb.checked = !cb.checked; cb.dispatchEvent(new Event('change', { bubbles: true })); return;
   }
+  const hb = e.target.closest('[data-hide]');
+  if (hb) {
+    const sg = segOf(hb); const h = segHits(sg)[+hb.dataset.hide]; if (!h) return;
+    (sg.hide ||= []).push(hideKey(h)); saveDraft(); rerenderSeg(sg.id);
+    toast(`이 줄에서 「${sg.src.slice(h.s, h.e)}」 표시를 지웠어요`); return;
+  }
   const chip = e.target.closest('.chip[data-h]');
-  if (chip) { const s = segOf(chip); const h = findTerms(s.src, patternsFor(S.cur, s.charId))[+chip.dataset.h]; if (h) showLook(chip.closest('.seg'), s, h.s, h); return; }
+  if (chip) { const s = segOf(chip); const h = segHits(s)[+chip.dataset.h]; if (h) showLook(chip.closest('.seg'), s, h.s, h); return; }
   const srcEl = e.target.closest('.src');
   if (srcEl) {
     const sel = window.getSelection(); if (sel && !sel.isCollapsed && sel.toString().trim()) return; // 길게 눌러 고르는 중
@@ -509,6 +546,8 @@ $('#segs').addEventListener('click', async e => {
     const head = s.src.length > 30 ? s.src.slice(0, 30) + '…' : s.src;
     if (!confirm(`이 줄을 지울까요?\n\n${head}\n\n(확정해서 번역 기록에 저장된 건 남아요)`)) return;
     const d = draft(); d.segs = d.segs.filter(x => x !== s); saveDraft(); renderWork();
+  } else if (a === 'unhide') {
+    s.hide = []; saveDraft(); rerenderSeg(s.id);
   } else if (a === 'ai' || a === 'aire') {
     if (a === 'ai' && aiRuns.has(s.id)) return; // 이미 번역 중
     runAI(s, a === 'aire');
@@ -538,7 +577,7 @@ $('#segs').addEventListener('click', async e => {
     const v = $('.srcedit textarea', b.closest('.seg')).value.trim();
     if (!v) { toast('원문이 비어 있어요'); return; }
     if (v !== s.src) {
-      s.src = v; s.from = '';
+      s.src = v; s.from = ''; s.hide = [];
       if (s.done) { s.done = false; toast('원문이 바뀌어서 확정을 풀었어요. 번역을 확인하고 다시 확정해 주세요', 3500); }
       else toast('원문을 고쳤어요');
       saveDraft();
@@ -587,7 +626,7 @@ function myEntHtml(h, src) {
     ${i.why ? `<span class="why">${esc(whyText(i.why))}</span>` : ''}${i.kind && i.type === 'term' ? `<span class="cm" style="color:var(--tx3)">${esc(i.kind)}</span>` : ''}
     ${i.why ? `<div class="rd jp" style="margin:0">원문: ${esc(src.slice(h.s, h.e))}</div>` : ''}
     <div class="mean"><b>${esc(i.tr)}</b>${i.note ? ` <span style="color:var(--tx2)">· ${esc(i.note)}</span>` : ''}</div>
-    <div class="ea"><button class="btn sm" data-naver="${esc(i.src)}">네이버</button>${i.type === 'term' ? `<button class="btn sm" data-editterm="${i.id}">용어 고치기</button>` : ''}</div></div>`;
+    <div class="ea"><button class="btn sm" data-naver="${esc(i.src)}">네이버</button>${i.type === 'term' ? `<button class="btn sm" data-editterm="${i.id}">용어 고치기</button>` : ''}<button class="btn sm ghost" data-hidek="${esc(hideKey(h))}">이 줄에서 표시 지우기</button></div></div>`;
 }
 let lookSeq = 0;
 /* 낱말 뒤의 조사 찾기: 형태소 분석이 준비돼 있으면 그 결과(조사인지)를 따르고,
@@ -633,7 +672,7 @@ async function showLook(card, s, off, termHit, range) {
   const box = $('.look', card); if (!box) return;
   const text = s.src.slice(off);
   if (!text.trim() || (!range && /^[\s\p{P}\p{S}]/u.test(text))) { box.hidden = true; return; }
-  const hits = findTerms(s.src, patternsFor(S.cur, s.charId));
+  const hits = segHits(s);
   // 내 용어집에 있는 말(활용형 포함)이면 그 낱말 단위를 그대로 씀
   let h = termHit || hits.find(x => off >= x.s && off < x.e);
   let unit = null;
@@ -716,6 +755,8 @@ $('#segs').addEventListener('click', e => {
     $('[data-a="addterm"]', card).click();
     return;
   }
+  const hk = e.target.closest('[data-hidek]');
+  if (hk) { const sg = segOf(hk); if (!sg) return; (sg.hide ||= []).push(hk.dataset.hidek); saveDraft(); rerenderSeg(sg.id); toast('이 줄에서 표시를 지웠어요'); return; }
   const rg = e.target.closest('[data-rg]');
   if (rg) {
     const box = rg.closest('.look'), card = rg.closest('.seg'), sg = segOf(rg); if (!sg) return;
