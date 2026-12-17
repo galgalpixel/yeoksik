@@ -329,7 +329,7 @@ function srcHtml(text, hits, tap) {
 /* ---------------- AI 번역 (Gemini) ---------------- */
 function aiBoxHtml(s) {
   const a = s.ai; if (!a || a.hidden) return '';
-  if (a.loading) return `<div class="aibox"><span class="hint" style="margin:0">AI가 번역하는 중…</span></div>`;
+  if (a.loading) return `<div class="aibox"><span class="hint" style="margin:0">${esc(a.note || 'AI가 번역하는 중…')}</span></div>`;
   if (a.err) return `<div class="aibox err"><div>${esc(a.err)}</div><div class="acts"><button class="btn sm" data-a="aire">다시 시도</button>${/키|설정/.test(a.err) ? '<button class="btn sm" data-a="aiset">설정 열기</button>' : ''}<button class="btn sm ghost" data-a="aiclose">닫기</button></div></div>`;
   return `<div class="aibox"><div class="ail">✦ AI 번역 <small>${esc(a.model || '')}</small></div><div class="ait">${esc(a.text)}</div>
     <div class="acts"><button class="btn sm pri" data-a="aiuse">번역 칸에 넣기</button><button class="btn sm" data-a="aire">다시 번역</button><button class="btn sm ghost" data-a="aiclose">닫기</button></div></div>`;
@@ -358,16 +358,27 @@ function aiPrompt(s) {
     `번역할 대사: ${s.src}`,
   ].filter(Boolean).join('\n\n');
 }
+let aiModels = null;
 async function runAI(s, again) {
   if (s.ai && s.ai.text && !again && s.ai.hidden) { s.ai.hidden = false; saveDraft(); rerenderSeg(s.id); return; }
   const key = (S.settings.aiKey || '').trim();
   if (!key) { s.ai = { err: 'AI 번역을 쓰려면 설정·백업 탭에서 Gemini API 키를 먼저 넣어 주세요' }; rerenderSeg(s.id); return; }
   s.ai = { loading: true }; rerenderSeg(s.id);
   try {
+    if (!aiModels) aiModels = await AI.models(key).catch(() => []);
     let model = S.settings.aiModel;
-    if (!model) { const ms = await AI.models(key); if (!ms.length) throw new Error('쓸 수 있는 모델이 없어요'); model = S.settings.aiModel = ms[0].id; saveSettings(); }
-    const text = await AI.translate({ key, model, prompt: aiPrompt(s) });
-    s.ai = { text, model, at: Date.now() };
+    if (!model) { if (!aiModels.length) throw new Error('쓸 수 있는 모델이 없어요'); model = S.settings.aiModel = aiModels[0].id; saveSettings(); }
+    // 붐비거나 한도에 걸리면: 같은 모델로 한 번 더, 그래도 안 되면 다른 모델로 차례로
+    const order = [model, model, ...aiModels.map(m => m.id).filter(id => id !== model)].slice(0, 5);
+    const prompt = aiPrompt(s); let last;
+    for (let k = 0; k < order.length; k++) {
+      try {
+        if (k > 0) { s.ai = { loading: true, note: order[k] === model ? '붐벼서 다시 시도하는 중…' : `${model}이(가) 붐벼서 ${order[k]}(으)로 시도하는 중…` }; rerenderSeg(s.id); await new Promise(r => setTimeout(r, order[k] === model ? 2000 : 600)); }
+        const text = await AI.translate({ key, model: order[k], prompt });
+        s.ai = { text, model: order[k], at: Date.now() }; last = null; break;
+      } catch (e) { last = e; if (!e.busy && !e.limit) break; }
+    }
+    if (last) throw last.busy ? new Error(last.message + '. 잠시 뒤에 다시 시도해 주세요') : last;
   } catch (e) { s.ai = { err: e.message }; }
   saveDraft(); rerenderSeg(s.id);
 }
@@ -1044,7 +1055,7 @@ $('#tab-set').addEventListener('click', async e => {
     S.settings.aiKey = key; saveSettings();
     st.textContent = '확인하는 중…'; e.target.disabled = true;
     try {
-      const ms = await AI.models(key);
+      const ms = await AI.models(key); aiModels = ms;
       if (!ms.length) throw new Error('번역에 쓸 모델이 목록에 없어요');
       if (!ms.some(m => m.id === S.settings.aiModel)) S.settings.aiModel = ms[0].id;
       saveSettings();

@@ -18,8 +18,9 @@ const AI = (() => {
       if (r.status === 400 && /api key/i.test(msg)) throw new Error('API 키가 올바르지 않아요. 설정에서 다시 넣어 주세요');
       if (r.status === 401) throw new Error('구글이 이 키를 받지 않았어요(' + msg + '). 설정에서 모델을 최신 버전(이름 숫자가 큰 것)으로 바꿔 보거나, AI Studio에서 새 프로젝트로 키를 다시 만들어 보세요');
       if (r.status === 403) throw new Error('이 키로는 쓸 수 없어요 (' + msg + ')');
-      if (r.status === 429) throw new Error('무료 사용 한도에 걸렸어요. 잠시 뒤에 다시 누르거나 설정에서 다른 모델을 골라 보세요');
+      if (r.status === 429) { const e = new Error('무료 사용 한도에 걸렸어요. 잠시 뒤에 다시 누르거나 설정에서 다른 모델을 골라 보세요'); e.limit = true; throw e; }
       if (r.status === 404) throw new Error('고른 모델을 찾을 수 없어요. 설정에서 모델을 다시 골라 주세요');
+      if (r.status === 503 || r.status === 500 || /high demand|overloaded|unavailable/i.test(msg)) { const e = new Error('지금 이 모델을 쓰는 사람이 많아서 구글이 잠시 받지 않고 있어요'); e.busy = true; throw e; }
       throw new Error(msg || ('오류 ' + r.status));
     }
     return j;
