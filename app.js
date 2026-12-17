@@ -395,6 +395,92 @@ function curThumb() {
   return c.toDataURL('image/jpeg', 0.7);
 }
 
+/* ---------------- 폴더 ---------------- */
+S.folders = []; S.picking = false; const picked = new Set();
+const fview = () => { const v = S.settings.folderView || 'all'; return v === 'all' || v === 'none' || S.folders.some(f => f.id === v) ? v : 'all'; };
+const inFolder = p => { const v = fview(); return v === 'all' || (v === 'none' ? !p.folderId : p.folderId === v); };
+const vis = () => S.pages.filter(inFolder);
+const saveFolders = () => DB.put('meta', S.folders, 'folders');
+function renderFolderSel() {
+  const v = fview(), cnt = id => S.pages.filter(p => (id === 'all' ? true : id === 'none' ? !p.folderId : p.folderId === id)).length;
+  const cur = S.folders.find(f => f.id === v);
+  $('#folderSel').innerHTML = `<option value="all"${v === 'all' ? ' selected' : ''}>전체 (${cnt('all')})</option>
+    <option value="none"${v === 'none' ? ' selected' : ''}>폴더 없음 (${cnt('none')})</option>
+    ${S.folders.map(f => `<option value="${f.id}"${v === f.id ? ' selected' : ''}>📁 ${esc(f.name)} (${cnt(f.id)})</option>`).join('')}
+    <option value="__new">＋ 새 폴더…</option>
+    ${cur ? '<option value="__rename">✎ 이 폴더 이름 바꾸기</option><option value="__del">🗑 이 폴더 삭제</option>' : ''}`;
+  $('#pickMove').innerHTML = '<option value="">폴더로 옮기기…</option><option value="__none">폴더 없음</option>' +
+    S.folders.map(f => `<option value="${f.id}">📁 ${esc(f.name)}</option>`).join('') + '<option value="__new">＋ 새 폴더 만들어 옮기기</option>';
+}
+function newFolder() {
+  const n = prompt('새 폴더 이름', ''); if (n === null) return null;
+  const f = { id: uid(), name: n.trim() || '새 폴더' }; S.folders.push(f); saveFolders(); return f;
+}
+async function setView(v) {
+  S.settings.folderView = v; saveSettings();
+  picked.clear(); renderFolderSel(); renderThumbs();
+  const list = vis();
+  if (S.cur && inFolder(S.cur)) return;
+  if (list.length) await openPage(list[0].id); else { await flushSave(); showEmpty(); }
+}
+$('#folderSel').addEventListener('change', async e => {
+  const v = e.target.value, cur = S.folders.find(f => f.id === fview());
+  if (v === '__new') { const f = newFolder(); if (f) await setView(f.id); else renderFolderSel(); return; }
+  if (v === '__rename' && cur) { const n = prompt('폴더 이름', cur.name); if (n !== null) { cur.name = n.trim() || cur.name; saveFolders(); } renderFolderSel(); return; }
+  if (v === '__del' && cur) {
+    const n = S.pages.filter(p => p.folderId === cur.id).length;
+    if (!confirm(`'${cur.name}' 폴더를 지울까요?` + (n ? `\n안의 이미지 ${n}장은 지우지 않고 '폴더 없음'으로 옮겨요.` : ''))) { renderFolderSel(); return; }
+    for (const p of S.pages) if (p.folderId === cur.id) { p.folderId = ''; await DB.put('pages', p); }
+    S.folders = S.folders.filter(f => f !== cur); saveFolders(); await setView('all'); return;
+  }
+  await setView(v);
+});
+function setPicking(on) {
+  S.picking = on; if (!on) picked.clear();
+  $('#pickbar').hidden = !on; $('#pickBtn').textContent = on ? '선택 중' : '선택';
+  $('#pickBtn').classList.toggle('primary', on);
+  renderThumbs();
+}
+function updPickCnt() { $('#pickCnt').textContent = `${picked.size}장 선택`; }
+$('#pickBtn').addEventListener('click', () => setPicking(!S.picking));
+$('#pickbar').addEventListener('click', async e => {
+  const b = e.target.closest('[data-pk]'); if (!b) return;
+  const k = b.dataset.pk;
+  if (k === 'all') vis().forEach(p => picked.add(p.id));
+  else if (k === 'none') picked.clear();
+  else if (k === 'done') { setPicking(false); return; }
+  else if (k === 'del') { if (!picked.size) { toast('지울 이미지를 먼저 고르세요'); return; } await deletePages([...picked]); }
+  renderThumbs();
+});
+$('#pickMove').addEventListener('change', async e => {
+  let to = e.target.value; e.target.value = ''; if (!to) return;
+  if (!picked.size) { toast('옮길 이미지를 먼저 고르세요'); return; }
+  if (to === '__new') { const f = newFolder(); if (!f) return; to = f.id; }
+  const fid = to === '__none' ? '' : to, n = picked.size;
+  for (const p of S.pages) if (picked.has(p.id)) { p.folderId = fid; await DB.put('pages', p); }
+  const name = fid ? S.folders.find(f => f.id === fid).name : '폴더 없음';
+  setPicking(false); renderFolderSel();
+  toast(`${n}장을 '${name}'(으)로 옮겼어요`);
+  if (S.cur && !inFolder(S.cur)) { const l = vis(); if (l.length) await openPage(l[0].id); else showEmpty(); }
+});
+async function deletePages(ids) {
+  const list = S.pages.filter(p => ids.includes(p.id)); if (!list.length) return;
+  const msg = list.length === 1 ? `'${list[0].name}' 이미지와 그 작업(지운 칠, 글상자, 메모)을 지울까요?` : `고른 이미지 ${list.length}장과 그 작업(지운 칠, 글상자, 메모)을 지울까요?`;
+  if (!confirm(msg + '\n되돌릴 수 없어요.')) return;
+  const curGone = S.cur && ids.includes(S.cur.id);
+  const vl = vis(), ci = S.cur ? vl.indexOf(S.cur) : -1;
+  if (curGone) { clearTimeout(saveTimer); dirtyPaint = dirtyMeta = false; }
+  for (const p of list) { await DB.del('pages', p.id); await DB.del('blobs', p.id + ':img'); await DB.del('blobs', p.id + ':paint'); picked.delete(p.id); }
+  S.pages = S.pages.filter(p => !ids.includes(p.id));
+  if (curGone) {
+    S.cur = null;
+    const rest = vis(); const next = rest[Math.min(Math.max(ci, 0), rest.length - 1)];
+    if (next) await openPage(next.id); else showEmpty();
+  }
+  renderFolderSel(); renderThumbs(); updPickCnt();
+  toast(`${list.length}장을 지웠어요`);
+}
+
 /* ---------------- 페이지 ---------------- */
 async function addFiles(fileList) {
   const files = [...fileList].filter(f => /^image\//.test(f.type) || /\.(png|jpe?g|webp|gif|bmp|avif)$/i.test(f.name));
@@ -407,7 +493,8 @@ async function addFiles(fileList) {
     try {
       const blob = new Blob([await f.arrayBuffer()], { type: f.type || 'image/png' });
       const bmp = await createImageBitmap(blob);
-      const m = { id: uid(), order: ++order, name: f.name, w: bmp.width, h: bmp.height, boxes: [], notes: [], thumb: makeThumb(bmp, bmp.width, bmp.height) };
+      const fv = fview();
+      const m = { id: uid(), order: ++order, name: f.name, w: bmp.width, h: bmp.height, boxes: [], notes: [], thumb: makeThumb(bmp, bmp.width, bmp.height), folderId: fv !== 'all' && fv !== 'none' ? fv : '' };
       bmp.close && bmp.close();
       await DB.put('blobs', blob, m.id + ':img');
       await DB.put('pages', m);
@@ -415,7 +502,7 @@ async function addFiles(fileList) {
       first = first || m;
     } catch (e) { console.error(e); toast(`${f.name}을(를) 열 수 없어요`); }
   }
-  renderThumbs();
+  renderFolderSel(); renderThumbs();
   toast(`${files.length}장을 불러왔어요`);
   if (first && !S.cur) openPage(first.id);
 }
@@ -439,49 +526,46 @@ async function openPage(id) {
 }
 
 function updPageInfo() {
-  const i = S.pages.indexOf(S.cur);
-  $('#pageInfo').textContent = S.cur ? `${i + 1} / ${S.pages.length} · ${S.cur.name}` : '';
+  const l = vis(), i = l.indexOf(S.cur);
+  $('#pageInfo').textContent = S.cur ? `${i + 1} / ${l.length} · ${S.cur.name}` : '';
 }
 function renderThumbs() {
   const el = $('#thumbs');
-  el.innerHTML = S.pages.map((p, i) =>
-    `<div class="thumb${S.cur && p.id === S.cur.id ? ' on' : ''}" data-id="${p.id}"><img src="${p.thumb || ''}" alt=""><b>${i + 1}</b></div>`).join('');
+  el.innerHTML = vis().map((p, i) =>
+    `<div class="thumb${S.cur && p.id === S.cur.id ? ' on' : ''}${S.picking && picked.has(p.id) ? ' picked' : ''}" data-id="${p.id}"><img src="${p.thumb || ''}" alt=""><b>${i + 1}</b>${S.picking ? '<i class="ck"></i>' : ''}</div>`).join('');
+  if (S.picking) updPickCnt();
   const on = el.querySelector('.thumb.on'); if (on) on.scrollIntoView({ block: 'nearest', inline: 'nearest' });
   updPageInfo();
 }
 $('#thumbs').addEventListener('click', e => {
-  const t = e.target.closest('.thumb'); if (t && (!S.cur || t.dataset.id !== S.cur.id)) openPage(t.dataset.id);
+  const t = e.target.closest('.thumb'); if (!t) return;
+  if (S.picking) { const id = t.dataset.id; if (picked.has(id)) picked.delete(id); else picked.add(id); t.classList.toggle('picked', picked.has(id)); updPickCnt(); return; }
+  if (!S.cur || t.dataset.id !== S.cur.id) openPage(t.dataset.id);
 });
 
 async function movePage(d) {
   if (!S.cur) return;
-  const i = S.pages.indexOf(S.cur), j = i + d;
-  if (j < 0 || j >= S.pages.length) return;
-  const a = S.pages[i], b = S.pages[j];
+  const l = vis(), i = l.indexOf(S.cur), j = i + d;
+  if (j < 0 || j >= l.length) return;
+  const a = l[i], b = l[j];
   [a.order, b.order] = [b.order, a.order];
-  [S.pages[i], S.pages[j]] = [b, a];
+  S.pages.sort((x, y) => x.order - y.order);
   await DB.put('pages', a); await DB.put('pages', b);
   renderThumbs();
 }
 async function deletePage() {
-  if (!S.cur) return;
-  if (!confirm(`'${S.cur.name}' 페이지와 이 페이지의 작업을 지울까요?`)) return;
-  const id = S.cur.id, i = S.pages.indexOf(S.cur);
-  clearTimeout(saveTimer); dirtyPaint = dirtyMeta = false;
-  await DB.del('pages', id); await DB.del('blobs', id + ':img'); await DB.del('blobs', id + ':paint');
-  S.pages.splice(i, 1); S.cur = null;
-  if (S.pages.length) openPage(S.pages[Math.min(i, S.pages.length - 1)].id);
-  else showEmpty();
-  renderThumbs();
+  if (S.cur) await deletePages([S.cur.id]);
 }
 async function resetAll() {
   if (!confirm('모든 페이지와 작업 내용을 지우고 새로 시작할까요? 되돌릴 수 없어요.')) return;
   clearTimeout(saveTimer); dirtyPaint = dirtyMeta = false;
   await DB.clear('pages'); await DB.clear('blobs');
-  S.pages = []; S.cur = null; showEmpty(); renderThumbs(); renderMemo();
+  S.pages = []; S.cur = null; S.folders = []; saveFolders(); S.settings.folderView = 'all'; saveSettings();
+  showEmpty(); renderFolderSel(); renderThumbs(); renderMemo();
 }
 function showEmpty() {
   world.classList.add('hidden'); $('#empty').style.display = '';
+  $('#emptyTitle').textContent = S.pages.length ? '이 폴더에는 아직 이미지가 없어요' : '만화·웹툰 이미지를 불러오세요';
   S.cur = null; updPageInfo(); renderPanel(); renderMemo(); applyView();
 }
 
@@ -1200,22 +1284,23 @@ async function exportPng() {
   download(await canvasBlob(c), stem(S.cur.name) + '_역식.png');
   toast('PNG를 저장했어요');
 }
+const folderName = () => { const f = S.folders.find(x => x.id === fview()); return f ? f.name : ''; };
 async function exportZip() {
-  if (!S.pages.length) return;
+  const list = vis(); if (!list.length) return;
   await flushSave();
   const files = [];
-  for (let i = 0; i < S.pages.length; i++) {
-    toast(`PNG 묶는 중… ${i + 1} / ${S.pages.length}`, 60000);
-    const c = await renderPage(S.pages[i]);
+  for (let i = 0; i < list.length; i++) {
+    toast(`PNG 묶는 중… ${i + 1} / ${list.length}`, 60000);
+    const c = await renderPage(list[i]);
     const blob = await canvasBlob(c);
-    files.push({ name: stem(S.pages[i].name) + '_역식.png', data: new Uint8Array(await blob.arrayBuffer()) });
+    files.push({ name: stem(list[i].name) + '_역식.png', data: new Uint8Array(await blob.arrayBuffer()) });
   }
-  download(makeZip(files), '역식_' + new Date().toISOString().slice(0, 10) + '.zip');
+  download(makeZip(files), '역식_' + (folderName() ? folderName() + '_' : '') + new Date().toISOString().slice(0, 10) + '.zip');
   toast(`${files.length}장을 ZIP으로 저장했어요`);
 }
 function exportTxt(kind) {
   const lines = [];
-  S.pages.forEach((p, i) => {
+  vis().forEach((p, i) => {
     const notes = p.notes.filter(n => (kind === 'tr' ? n.tr : kind === 'src' ? n.src : n.src || n.tr));
     if (!notes.length) return;
     lines.push(`■ ${i + 1}쪽 (${p.name})`);
@@ -1227,7 +1312,7 @@ function exportTxt(kind) {
   });
   if (!lines.length) { toast(kind === 'tr' ? '적힌 번역문이 없어요' : '적힌 원문이 없어요'); return; }
   const name = { src: '원문', tr: '번역', both: '원문_번역' }[kind];
-  download(new Blob(['\ufeff' + lines.join('\r\n')], { type: 'text/plain;charset=utf-8' }), `역식_${name}.txt`);
+  download(new Blob(['\ufeff' + lines.join('\r\n')], { type: 'text/plain;charset=utf-8' }), `역식_${folderName() ? folderName() + '_' : ''}${name}.txt`);
   toast(`${name} TXT를 저장했어요`);
 }
 
@@ -1255,7 +1340,7 @@ $('#trIn').addEventListener('change', async e => {
   if (!blocks.length) { toast('"1. 번역문" 형식의 줄을 찾지 못했어요'); return; }
   let filled = 0, made = 0, skipped = 0; const touched = new Set();
   for (const b of blocks) {
-    const p = (b.pageName && S.pages.find(x => x.name === b.pageName)) || (b.page != null ? S.pages[b.page - 1] : S.cur);
+    const p = (b.pageName && (vis().find(x => x.name === b.pageName) || S.pages.find(x => x.name === b.pageName))) || (b.page != null ? vis()[b.page - 1] : S.cur);
     if (!p) { skipped += b.items.filter(i => (i.tr || '').trim()).length; continue; }
     for (const it of b.items) {
       if (!(it.tr || '').trim()) continue;
@@ -1313,10 +1398,10 @@ menu.addEventListener('click', e => {
   const b = e.target.closest('[data-act]'); if (!b) return;
   menu.hidden = true;
   const a = b.dataset.act;
-  if (!S.cur && a !== 'reset') { toast('이미지를 먼저 불러오세요'); return; }
+  if (!S.cur && a !== 'reset' && !(a === 'page-pick' && S.pages.length)) { toast('이미지를 먼저 불러오세요'); return; }
   ({ png: exportPng, zip: exportZip, 'txt-src': () => exportTxt('src'), 'txt-tr': () => exportTxt('tr'), 'txt-both': () => exportTxt('both'),
      'txt-import': () => $('#trIn').click(),
-     'page-prev': () => movePage(-1), 'page-next': () => movePage(1), 'page-del': deletePage, reset: resetAll })[a]();
+     'page-prev': () => movePage(-1), 'page-next': () => movePage(1), 'page-del': deletePage, 'page-pick': () => setPicking(true), reset: resetAll })[a]();
 });
 $('#undoBtn').addEventListener('click', undo);
 $('#redoBtn').addEventListener('click', redo);
@@ -1332,8 +1417,8 @@ document.addEventListener('keydown', e => {
   const map = { h: 'hand', t: 'text', f: 'bucket', b: 'brush', r: 'rect', e: 'eraser', i: 'picker', o: 'ocr' };
   if (map[e.key]) setTool(map[e.key]);
   if (e.key === 'PageDown' || e.key === 'PageUp') {
-    const i = S.pages.indexOf(S.cur) + (e.key === 'PageDown' ? 1 : -1);
-    if (S.pages[i]) openPage(S.pages[i].id);
+    const l = vis(), i = l.indexOf(S.cur) + (e.key === 'PageDown' ? 1 : -1);
+    if (l[i]) openPage(l[i].id);
   }
 });
 document.addEventListener('visibilitychange', () => { if (document.hidden) flushSave(); });
@@ -1353,10 +1438,13 @@ window.addEventListener('resize', () => { if (S.cur) applyView(); });
     }
     for (const f of await DB.all('fonts')) { try { await registerFont(f.family, f.data); } catch (e) {} }
     S.pages = (await DB.all('pages')).sort((a, b) => a.order - b.order);
+    S.folders = (await DB.get('meta', 'folders')) || [];
+    renderFolderSel();
     setTool('text');
     renderThumbs(); renderMemo(); updUndo();
-    if (S.pages.length) {
-      const last = S.pages.find(p => p.id === S.settings.lastPage) || S.pages[0];
+    const l = vis();
+    if (l.length) {
+      const last = l.find(p => p.id === S.settings.lastPage) || l[0];
       await openPage(last.id);
     } else showEmpty();
     if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});

@@ -108,6 +108,16 @@ input[type=color]{width:38px;height:32px;padding:0;border:1px solid var(--line);
 .thumb img{width:100%;height:100%;object-fit:cover;object-position:top;display:block}
 .thumb.on{border-color:var(--ac)}
 .thumb b{position:absolute;left:3px;bottom:3px;background:rgba(0,0,0,.72);font-size:11px;padding:0 5px;border-radius:5px}
+.stripctl{display:flex;flex-direction:column;gap:6px;flex:none;width:124px;align-self:stretch;justify-content:center}
+.stripctl select{background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:5px 6px;font-size:12px;width:100%}
+.stripctl .btn{width:100%;justify-content:center}
+.thumb .ck{position:absolute;right:4px;top:4px;width:20px;height:20px;border-radius:50%;border:2px solid #fff;background:rgba(0,0,0,.45)}
+.thumb.picked .ck{background:var(--ac);border-color:var(--ac)}
+.thumb.picked .ck:after{content:"✓";color:#1b1407;font-size:13px;font-weight:900;position:absolute;left:3px;top:-1px}
+.thumb.picked{border-color:var(--ac)}
+#pickbar{position:fixed;left:50%;bottom:104px;transform:translateX(-50%);z-index:15;display:flex;gap:8px;align-items:center;flex-wrap:wrap;background:var(--bg3);border:1px solid var(--ac);border-radius:12px;padding:8px 12px;box-shadow:0 8px 30px rgba(0,0,0,.5);max-width:calc(100vw - 20px)}
+#pickbar[hidden]{display:none}
+#pickbar select{background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:5px 8px;font-size:13px}
 .addpage{height:100%;aspect-ratio:3/4;border:2px dashed var(--line);border-radius:8px;display:flex;align-items:center;justify-content:center;color:var(--tx3);font-size:26px;cursor:pointer;flex:none}
 
 /* popover */
@@ -169,7 +179,7 @@ input[type=color]{width:38px;height:32px;padding:0;border:1px solid var(--line);
     </div>
     <div id="cursor"></div>
     <div id="empty">
-      <h2>만화·웹툰 이미지를 불러오세요</h2>
+      <h2 id="emptyTitle">만화·웹툰 이미지를 불러오세요</h2>
       <p>열기를 누르면 태블릿 파일 선택 창이 열려요. 왼쪽 메뉴에서 <b>Google 드라이브</b>를 골라 올려 둔 이미지를 여러 장 한꺼번에 고를 수 있어요.</p>
       <label class="btn primary">이미지 불러오기<input type="file" id="fileIn2" multiple hidden></label>
     </div>
@@ -187,14 +197,26 @@ input[type=color]{width:38px;height:32px;padding:0;border:1px solid var(--line);
 </div>
 
 <footer id="strip">
+  <div class="stripctl">
+    <select id="folderSel" title="폴더"></select>
+    <button class="btn small" id="pickBtn">선택</button>
+  </div>
   <div id="thumbs"></div>
   <label class="addpage" title="이미지 추가">+<input type="file" id="fileIn3" multiple hidden></label>
 </footer>
 
+<div id="pickbar" hidden>
+  <b id="pickCnt">0장 선택</b>
+  <button class="btn small" data-pk="all">모두 선택</button>
+  <button class="btn small" data-pk="none">선택 해제</button>
+  <select id="pickMove"><option value="">폴더로 옮기기…</option></select>
+  <button class="btn small danger" data-pk="del">삭제</button>
+  <button class="btn small primary" data-pk="done">선택 끝</button>
+</div>
 <div class="pop" id="menu" hidden>
   <small>이미지</small>
   <button data-act="png">이 페이지 PNG로 저장</button>
-  <button data-act="zip">모든 페이지 PNG 묶음(ZIP) 저장</button>
+  <button data-act="zip">보이는 페이지 모두 PNG 묶음(ZIP) 저장</button>
   <hr>
   <small>텍스트</small>
   <button data-act="txt-src">원문 TXT 저장</button>
@@ -206,6 +228,7 @@ input[type=color]{width:38px;height:32px;padding:0;border:1px solid var(--line);
   <button data-act="page-prev">이 페이지를 앞으로</button>
   <button data-act="page-next">이 페이지를 뒤로</button>
   <button data-act="page-del" class="danger">이 페이지 삭제</button>
+  <button data-act="page-pick">여러 장 골라서 삭제·폴더 이동</button>
   <button data-act="reset" class="danger">새 작업 시작 (모두 비우기)</button>
 </div>
 
