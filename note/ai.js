@@ -1,0 +1,58 @@
+'use strict';
+/* AI 번역 (Google Gemini API, 내 API 키로 직접 호출). 누를 때만 부름. */
+const AI = (() => {
+  const BASE = 'https://generativelanguage.googleapis.com/v1beta/';
+
+  async function call(path, key, body) {
+    let r;
+    try {
+      r = await fetch(BASE + path, {
+        method: body ? 'POST' : 'GET',
+        headers: Object.assign({ 'x-goog-api-key': key }, body ? { 'Content-Type': 'application/json' } : {}),
+        body: body ? JSON.stringify(body) : undefined,
+      });
+    } catch (e) { throw new Error('인터넷에 연결되어 있지 않거나 서버에 닿지 않아요'); }
+    let j = null; try { j = await r.json(); } catch (e) {}
+    if (!r.ok) {
+      const msg = (j && j.error && j.error.message) || r.statusText;
+      if (r.status === 400 && /api key/i.test(msg)) throw new Error('API 키가 올바르지 않아요. 설정에서 다시 넣어 주세요');
+      if (r.status === 403) throw new Error('이 키로는 쓸 수 없어요 (' + msg + ')');
+      if (r.status === 429) throw new Error('무료 사용 한도에 걸렸어요. 잠시 뒤에 다시 누르거나 설정에서 다른 모델을 골라 보세요');
+      if (r.status === 404) throw new Error('고른 모델을 찾을 수 없어요. 설정에서 모델을 다시 골라 주세요');
+      throw new Error(msg || ('오류 ' + r.status));
+    }
+    return j;
+  }
+
+  // 번역에 쓸 만한 모델 목록 (flash 계열을 위로)
+  async function models(key) {
+    const j = await call('models?pageSize=200', key);
+    const skip = /(image|tts|audio|live|embed|vision|aqa|learnlm|robotics|computer|native|veo|imagen)/i;
+    const list = (j.models || []).filter(m => (m.supportedGenerationMethods || []).includes('generateContent') && /gemini/i.test(m.name) && !skip.test(m.name))
+      .map(m => ({ id: m.name.replace(/^models\//, ''), label: m.displayName || m.name }));
+    const ver = id => { const x = id.match(/(\d+(?:\.\d+)?)/); return x ? parseFloat(x[1]) : 0; };
+    const rank = id => (/flash/.test(id) ? 0 : 1) + (/lite/.test(id) ? 0.5 : 0) + (/(preview|exp)/.test(id) ? 2 : 0);
+    list.sort((a, b) => rank(a.id) - rank(b.id) || ver(b.id) - ver(a.id) || a.id.localeCompare(b.id));
+    return list;
+  }
+
+  async function translate({ key, model, prompt }) {
+    const body = {
+      contents: [{ role: 'user', parts: [{ text: prompt }] }],
+      generationConfig: { temperature: 0.4, maxOutputTokens: 1024 },
+      // 만화 대사의 거친 말·싸움 장면이 지나치게 막히지 않도록 기준을 '심한 것만 차단'으로
+      safetySettings: ['HARM_CATEGORY_HARASSMENT', 'HARM_CATEGORY_HATE_SPEECH', 'HARM_CATEGORY_SEXUALLY_EXPLICIT', 'HARM_CATEGORY_DANGEROUS_CONTENT']
+        .map(category => ({ category, threshold: 'BLOCK_ONLY_HIGH' })),
+    };
+    const j = await call('models/' + encodeURIComponent(model) + ':generateContent', key, body);
+    if (j.promptFeedback && j.promptFeedback.blockReason) throw new Error('AI가 이 대사는 번역하지 않았어요 (내용 제한). 직접 번역해 주세요');
+    const c = (j.candidates || [])[0];
+    const text = c && c.content && (c.content.parts || []).filter(p => p.text && !p.thought).map(p => p.text).join('').trim();
+    if (!text) {
+      if (c && /SAFETY|PROHIBITED|BLOCK/i.test(c.finishReason || '')) throw new Error('AI가 이 대사는 번역하지 않았어요 (내용 제한). 직접 번역해 주세요');
+      throw new Error('AI가 빈 답을 보냈어요. 다시 눌러 보세요');
+    }
+    return text.replace(/^["“「『]|["”」』]$/g, '').trim();
+  }
+  return { models, translate };
+})();

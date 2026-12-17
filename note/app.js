@@ -326,6 +326,52 @@ function srcHtml(text, hits, tap) {
   }
   return out;
 }
+/* ---------------- AI 번역 (Gemini) ---------------- */
+function aiBoxHtml(s) {
+  const a = s.ai; if (!a || a.hidden) return '';
+  if (a.loading) return `<div class="aibox"><span class="hint" style="margin:0">AI가 번역하는 중…</span></div>`;
+  if (a.err) return `<div class="aibox err"><div>${esc(a.err)}</div><div class="acts"><button class="btn sm" data-a="aire">다시 시도</button>${/키|설정/.test(a.err) ? '<button class="btn sm" data-a="aiset">설정 열기</button>' : ''}<button class="btn sm ghost" data-a="aiclose">닫기</button></div></div>`;
+  return `<div class="aibox"><div class="ail">✦ AI 번역 <small>${esc(a.model || '')}</small></div><div class="ait">${esc(a.text)}</div>
+    <div class="acts"><button class="btn sm pri" data-a="aiuse">번역 칸에 넣기</button><button class="btn sm" data-a="aire">다시 번역</button><button class="btn sm ghost" data-a="aiclose">닫기</button></div></div>`;
+}
+function aiPrompt(s) {
+  const d = draft(), i = d.segs.indexOf(s), w = work();
+  const hits = findTerms(s.src, patternsFor(S.cur, s.charId));
+  const seen = new Set(), gl = [];
+  for (const h of hits) { const k = h.info.type + h.info.id; if (seen.has(k)) continue; seen.add(k); gl.push(`- ${h.info.src} → ${h.info.tr}${h.info.note ? ' (' + h.info.note + ')' : ''}${h.info.why ? ' [원문에서는 「' + s.src.slice(h.s, h.e) + '」로 활용됨]' : ''}`); }
+  const ch = s.charId && S.chars.find(c => c.id === s.charId);
+  const sims = similar(s.src, s.charId, S.cur, 3).map(({ e }) => `- ${e.src} → ${e.tr}`);
+  const ctx = [];
+  for (let k = Math.max(0, i - 3); k <= Math.min(d.segs.length - 1, i + 2); k++) {
+    if (k === i) continue; const o = d.segs[k]; if ((o.batch || 0) !== (s.batch || 0)) continue;
+    const who = o.charId && S.chars.find(c => c.id === o.charId);
+    ctx.push(`- ${k < i ? '앞' : '뒤'}${who ? ' [' + who.name + ']' : ''}: ${o.src}${(o.tr || '').trim() ? ' → ' + o.tr.trim() : ''}`);
+  }
+  return [
+    '너는 일본어 만화 대사를 한국어로 옮기는 번역가야. 말풍선에 들어갈 자연스러운 한국어 구어체로 번역해.',
+    '규칙: 번역문만 출력해. 설명, 따옴표, 원문, 발음은 쓰지 마. 용어집이 있으면 그 번역어를 그대로 써. 말투 메모가 있으면 따라. 원문에 줄바꿈이 있을 때만 줄을 바꿔.',
+    w ? `작품: ${w.name}` : '',
+    ch ? `말하는 사람: ${ch.name}${ch.nameTr ? ' (' + ch.nameTr + ')' : ''}${ch.speech ? '\n말투 메모: ' + ch.speech : ''}${(ch.phrases || []).length ? '\n자주 쓰는 표현: ' + ch.phrases.map(p => p.src + ' → ' + p.tr).join(', ') : ''}` : '',
+    gl.length ? '용어집:\n' + gl.join('\n') : '',
+    sims.length ? '예전에 확정한 비슷한 번역 (말투와 용어를 맞출 것):\n' + sims.join('\n') : '',
+    ctx.length ? '앞뒤 대사 (문맥 참고용, 번역하지 말 것):\n' + ctx.join('\n') : '',
+    `번역할 대사: ${s.src}`,
+  ].filter(Boolean).join('\n\n');
+}
+async function runAI(s, again) {
+  if (s.ai && s.ai.text && !again && s.ai.hidden) { s.ai.hidden = false; saveDraft(); rerenderSeg(s.id); return; }
+  const key = (S.settings.aiKey || '').trim();
+  if (!key) { s.ai = { err: 'AI 번역을 쓰려면 설정·백업 탭에서 Gemini API 키를 먼저 넣어 주세요' }; rerenderSeg(s.id); return; }
+  s.ai = { loading: true }; rerenderSeg(s.id);
+  try {
+    let model = S.settings.aiModel;
+    if (!model) { const ms = await AI.models(key); if (!ms.length) throw new Error('쓸 수 있는 모델이 없어요'); model = S.settings.aiModel = ms[0].id; saveSettings(); }
+    const text = await AI.translate({ key, model, prompt: aiPrompt(s) });
+    s.ai = { text, model, at: Date.now() };
+  } catch (e) { s.ai = { err: e.message }; }
+  saveDraft(); rerenderSeg(s.id);
+}
+
 function yomiHtml(text) {
   if (S.settings.yomi === false) return '';
   const h = Yomi.hangul(text);
@@ -372,7 +418,9 @@ function segHtml(s, i) {
     ${ch && (ch.speech || '').trim() ? `<div class="speech"><b>${esc(ch.name)}</b> ${esc(ch.speech)}</div>` : ''}
     ${simHtml ? `<div class="sims">${simHtml}</div>` : ''}
     <textarea class="tr" rows="2" placeholder="번역">${esc(s.tr)}</textarea>
-    <div class="acts"><button class="btn sm pri" data-a="ok">${s.done ? '다시 확정' : '확정해서 기록에 저장'}</button></div>
+    <div class="acts"><button class="btn sm pri" data-a="ok">${s.done ? '다시 확정' : '확정해서 기록에 저장'}</button>
+      <button class="btn sm" data-a="ai">✦ AI 번역</button></div>
+    ${aiBoxHtml(s)}
     <div class="addslot"></div>
   </div>`;
 }
@@ -435,6 +483,18 @@ $('#segs').addEventListener('click', async e => {
     const head = s.src.length > 30 ? s.src.slice(0, 30) + '…' : s.src;
     if (!confirm(`이 줄을 지울까요?\n\n${head}\n\n(확정해서 번역 기록에 저장된 건 남아요)`)) return;
     const d = draft(); d.segs = d.segs.filter(x => x !== s); saveDraft(); renderWork();
+  } else if (a === 'ai' || a === 'aire') {
+    runAI(s, a === 'aire');
+  } else if (a === 'aiuse') {
+    if ((s.tr || '').trim() && s.tr.trim() !== s.ai.text && !confirm('번역 칸에 적힌 내용을 AI 번역으로 바꿀까요?')) return;
+    s.tr = s.ai.text; s.from = ''; s.ai.hidden = true; saveDraft(); rerenderSeg(s.id);
+    const ta = $(`.seg[data-id="${s.id}"] textarea.tr`); if (ta) { ta.focus(); ta.setSelectionRange(ta.value.length, ta.value.length); }
+  } else if (a === 'aiclose') {
+    if (s.ai && s.ai.text) s.ai.hidden = true; else delete s.ai;
+    saveDraft(); rerenderSeg(s.id);
+  } else if (a === 'aiset') {
+    $('nav.tabs [data-tab="set"]').click();
+    setTimeout(() => { const k = $('#aiKey'); if (k) { k.scrollIntoView({ block: 'center' }); k.focus(); } }, 50);
   } else if (a === 'editsrc') {
     const card = b.closest('.seg');
     if ($('.srcedit', card)) return;
@@ -943,6 +1003,16 @@ function renderSet() {
     </div>
     <h2>찾기 설정</h2>
     <div class="box"><label class="chk"><input type="checkbox" id="crossWork"${S.settings.crossWork ? ' checked' : ''}>비슷한 문장을 다른 작품의 번역 기록에서도 찾기</label></div>
+    <h2>AI 번역 (Google Gemini)</h2>
+    <div class="box">
+      <p class="hint">번역 화면에서 줄마다 <b>✦ AI 번역</b>을 누를 때만 번역 초안을 받아요. 그 줄의 용어집, 말하는 사람의 말투 메모, 비슷한 예전 번역, 앞뒤 대사를 같이 보내서 내 방식에 가깝게 번역하게 해요.</p>
+      <span class="lbl">Gemini API 키</span>
+      <div class="row"><input type="password" id="aiKey" value="${esc(S.settings.aiKey || '')}" placeholder="AIza로 시작하는 키를 붙여 넣으세요" autocomplete="off" style="flex:1;min-width:180px"><button class="btn" id="aiShow">보기</button><button class="btn pri" id="aiTest">연결 확인</button></div>
+      <span class="lbl">모델</span>
+      <select id="aiModel">${S.settings.aiModel ? `<option value="${esc(S.settings.aiModel)}">${esc(S.settings.aiModel)}</option>` : '<option value="">(연결 확인을 누르면 목록이 나와요)</option>'}</select>
+      <p class="hint" id="aiStat" style="margin:8px 0 0"></p>
+      <p class="hint" style="margin:8px 0 0;font-size:12px">키는 이 기기 안에만 저장되고 백업 파일에도 들어가지 않아요. 무료 등급에서는 보낸 대사가 구글 서비스 개선에 쓰일 수 있고, 하루·분당 사용 한도가 있어요. 성적이거나 폭력적인 대사는 번역을 거부할 수 있어요.</p>
+    </div>
     <h2>한글 발음</h2>
     <div class="box"><label class="chk"><input type="checkbox" id="yomiOn"${S.settings.yomi !== false ? ' checked' : ''}>번역 화면에서 원문 아래에 한글 발음 보기</label>
       <p class="hint" style="margin:6px 0 0">형태소 분석기(kuromoji, IPADIC)로 한자 읽는 법을 찾아 한글로 바꿔요. 처음 한 번 약 18MB를 내려받고, 그다음부터는 인터넷 없이 돼요. 사람 이름이나 특이한 읽기는 틀릴 수 있어요.</p></div>
@@ -967,6 +1037,22 @@ async function updDictStat() {
 }
 $('#tab-set').addEventListener('click', async e => {
   const id = e.target.id;
+  if (id === 'aiShow') { const k = $('#aiKey'); k.type = k.type === 'password' ? 'text' : 'password'; e.target.textContent = k.type === 'password' ? '보기' : '숨기기'; return; }
+  if (id === 'aiTest') {
+    const key = $('#aiKey').value.trim(); const st = $('#aiStat');
+    if (!key) { st.textContent = '키를 먼저 붙여 넣어 주세요.'; return; }
+    S.settings.aiKey = key; saveSettings();
+    st.textContent = '확인하는 중…'; e.target.disabled = true;
+    try {
+      const ms = await AI.models(key);
+      if (!ms.length) throw new Error('번역에 쓸 모델이 목록에 없어요');
+      if (!ms.some(m => m.id === S.settings.aiModel)) S.settings.aiModel = ms[0].id;
+      saveSettings();
+      $('#aiModel').innerHTML = ms.map(m => `<option value="${esc(m.id)}"${m.id === S.settings.aiModel ? ' selected' : ''}>${esc(m.label)} (${esc(m.id)})</option>`).join('');
+      st.textContent = `연결됐어요. 모델 ${ms.length}개를 쓸 수 있어요. 기본은 ${S.settings.aiModel}이고, 한도에 자주 걸리면 이름에 lite가 들어간 모델을 골라 보세요.`;
+    } catch (err) { st.textContent = '연결하지 못했어요: ' + err.message; }
+    e.target.disabled = false; return;
+  }
   if (id === 'dictDl') {
     const b = e.target; b.disabled = true;
     try { await Dict.downloadAll((d, n) => { b.textContent = `내려받는 중… ${d} / ${n}`; }); toast('사전을 모두 내려받았어요'); }
@@ -993,6 +1079,8 @@ $('#tab-set').addEventListener('click', async e => {
   } else if (id === 'bIn') $('#backupIn').click();
 });
 $('#tab-set').addEventListener('change', e => {
+  if (e.target.id === 'aiModel' && e.target.value) { S.settings.aiModel = e.target.value; saveSettings(); }
+  if (e.target.id === 'aiKey') { S.settings.aiKey = e.target.value.trim(); saveSettings(); }
   if (e.target.id === 'crossWork') { S.settings.crossWork = e.target.checked; saveSettings(); }
   if (e.target.id === 'yomiOn') { S.settings.yomi = e.target.checked; saveSettings(); if (S.settings.yomi) Yomi.load().catch(() => {}); }
 });
