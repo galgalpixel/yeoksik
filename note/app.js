@@ -329,7 +329,9 @@ function srcHtml(text, hits, tap) {
 /* ---------------- AI 번역 (Gemini) ---------------- */
 function aiBoxHtml(s) {
   const a = s.ai; if (!a || a.hidden) return '';
-  if (a.loading) return `<div class="aibox"><span class="hint" style="margin:0">${esc(a.note || 'AI가 번역하는 중…')}</span></div>`;
+  if (a.loading && !aiRuns.has(s.id)) return `<div class="aibox err"><div>번역이 중간에 끊겼어요.</div><div class="acts"><button class="btn sm" data-a="aire">다시 시도</button><button class="btn sm ghost" data-a="aiclose">닫기</button></div></div>`;
+  if (a.loading) return `<div class="aibox"><span class="hint" style="margin:0">${esc(a.note || 'AI가 번역하는 중…')}</span>
+    <div class="acts"><button class="btn sm" data-a="aistop">번역 중지</button><button class="btn sm" data-a="aire">처음부터 다시</button></div></div>`;
   if (a.err) return `<div class="aibox err"><div>${esc(a.err)}</div><div class="acts"><button class="btn sm" data-a="aire">다시 시도</button>${/키|설정/.test(a.err) ? '<button class="btn sm" data-a="aiset">설정 열기</button>' : ''}<button class="btn sm ghost" data-a="aiclose">닫기</button></div></div>`;
   return `<div class="aibox"><div class="ail">✦ AI 번역 <small>${esc(a.model || '')}</small></div><div class="ait">${esc(a.text)}</div>
     <div class="acts"><button class="btn sm pri" data-a="aiuse">번역 칸에 넣기</button><button class="btn sm" data-a="aire">다시 번역</button><button class="btn sm ghost" data-a="aiclose">닫기</button></div></div>`;
@@ -359,11 +361,20 @@ function aiPrompt(s) {
   ].filter(Boolean).join('\n\n');
 }
 let aiModels = null;
+const aiRuns = new Map(); // 줄 id → 진행 중인 요청의 AbortController
 async function runAI(s, again) {
+  const prev = aiRuns.get(s.id); if (prev) prev.abort();
+  const ctl = new AbortController(); aiRuns.set(s.id, ctl);
+  const live = () => aiRuns.get(s.id) === ctl; // 다시 누르면 이전 요청 결과는 버림
+  try { await runAI2(s, again, ctl.signal, live); } finally { if (live()) aiRuns.delete(s.id); }
+  if (live() || !aiRuns.has(s.id)) { saveDraft(); rerenderSeg(s.id); }
+}
+async function runAI2(s, again, signal, live) {
   if (s.ai && s.ai.text && !again && s.ai.hidden) { s.ai.hidden = false; saveDraft(); rerenderSeg(s.id); return; }
   const key = (S.settings.aiKey || '').trim();
   if (!key) { s.ai = { err: 'AI 번역을 쓰려면 설정·백업 탭에서 Gemini API 키를 먼저 넣어 주세요' }; rerenderSeg(s.id); return; }
   s.ai = { loading: true }; rerenderSeg(s.id);
+  const set = v => { if (live()) { s.ai = v; rerenderSeg(s.id); } };
   try {
     if (!aiModels) aiModels = await AI.models(key).catch(() => []);
     let model = S.settings.aiModel;
@@ -373,14 +384,18 @@ async function runAI(s, again) {
     const prompt = aiPrompt(s); let last;
     for (let k = 0; k < order.length; k++) {
       try {
-        if (k > 0) { s.ai = { loading: true, note: order[k] === model ? '붐벼서 다시 시도하는 중…' : `${model}이(가) 붐벼서 ${order[k]}(으)로 시도하는 중…` }; rerenderSeg(s.id); await new Promise(r => setTimeout(r, order[k] === model ? 2000 : 600)); }
-        const text = await AI.translate({ key, model: order[k], prompt });
+        if (k > 0) {
+          set({ loading: true, note: order[k] === model ? '붐벼서 다시 시도하는 중…' : `${model}이(가) 붐벼서 ${order[k]}(으)로 시도하는 중…` });
+          await new Promise(r => setTimeout(r, order[k] === model ? 2000 : 600));
+          if (signal.aborted || !live()) return;
+        }
+        const text = await AI.translate({ key, model: order[k], prompt, signal });
+        if (!live()) return;
         s.ai = { text, model: order[k], at: Date.now() }; last = null; break;
-      } catch (e) { last = e; if (!e.busy && !e.limit) break; }
+      } catch (e) { last = e; if (e.stopped || !live()) break; if (!e.busy && !e.limit) break; }
     }
     if (last) throw last.busy ? new Error(last.message + '. 잠시 뒤에 다시 시도해 주세요') : last;
-  } catch (e) { s.ai = { err: e.message }; }
-  saveDraft(); rerenderSeg(s.id);
+  } catch (e) { if (live()) s.ai = { err: e.message }; }
 }
 
 function yomiHtml(text) {
@@ -495,7 +510,11 @@ $('#segs').addEventListener('click', async e => {
     if (!confirm(`이 줄을 지울까요?\n\n${head}\n\n(확정해서 번역 기록에 저장된 건 남아요)`)) return;
     const d = draft(); d.segs = d.segs.filter(x => x !== s); saveDraft(); renderWork();
   } else if (a === 'ai' || a === 'aire') {
+    if (a === 'ai' && aiRuns.has(s.id)) return; // 이미 번역 중
     runAI(s, a === 'aire');
+  } else if (a === 'aistop') {
+    const c = aiRuns.get(s.id); aiRuns.delete(s.id); if (c) c.abort();
+    s.ai = { err: '번역을 중지했어요' }; saveDraft(); rerenderSeg(s.id);
   } else if (a === 'aiuse') {
     if ((s.tr || '').trim() && s.tr.trim() !== s.ai.text && !confirm('번역 칸에 적힌 내용을 AI 번역으로 바꿀까요?')) return;
     s.tr = s.ai.text; s.from = ''; s.ai.hidden = true; saveDraft(); rerenderSeg(s.id);

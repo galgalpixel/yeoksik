@@ -3,15 +3,27 @@
 const AI = (() => {
   const BASE = 'https://generativelanguage.googleapis.com/v1beta/';
 
-  async function call(path, key, body) {
+  async function call(path, key, body, signal) {
     let r;
+    // 응답이 너무 오래 없으면(45초) 끊음
+    const ctl = new AbortController(), t = setTimeout(() => ctl.abort('timeout'), 45000);
+    if (signal) { if (signal.aborted) ctl.abort('user'); else signal.addEventListener('abort', () => ctl.abort('user'), { once: true }); }
     try {
       r = await fetch(BASE + path, {
+        signal: ctl.signal,
         method: body ? 'POST' : 'GET',
         headers: Object.assign({ 'x-goog-api-key': key }, body ? { 'Content-Type': 'application/json' } : {}),
         body: body ? JSON.stringify(body) : undefined,
       });
-    } catch (e) { throw new Error('인터넷에 연결되어 있지 않거나 서버에 닿지 않아요'); }
+    } catch (e) {
+      clearTimeout(t);
+      if (ctl.signal.aborted) {
+        if (ctl.signal.reason === 'user') { const x = new Error('번역을 중지했어요'); x.stopped = true; throw x; }
+        const x = new Error('구글에서 45초 동안 답이 없었어요'); x.busy = true; throw x;
+      }
+      throw new Error('인터넷에 연결되어 있지 않거나 서버에 닿지 않아요');
+    }
+    clearTimeout(t);
     let j = null; try { j = await r.json(); } catch (e) {}
     if (!r.ok) {
       const msg = (j && j.error && j.error.message) || r.statusText;
@@ -38,7 +50,7 @@ const AI = (() => {
     return list;
   }
 
-  async function translate({ key, model, prompt }) {
+  async function translate({ key, model, prompt, signal }) {
     const body = {
       contents: [{ role: 'user', parts: [{ text: prompt }] }],
       generationConfig: { temperature: 0.4, maxOutputTokens: 1024 },
@@ -46,7 +58,7 @@ const AI = (() => {
       safetySettings: ['HARM_CATEGORY_HARASSMENT', 'HARM_CATEGORY_HATE_SPEECH', 'HARM_CATEGORY_SEXUALLY_EXPLICIT', 'HARM_CATEGORY_DANGEROUS_CONTENT']
         .map(category => ({ category, threshold: 'BLOCK_ONLY_HIGH' })),
     };
-    const j = await call('models/' + encodeURIComponent(model) + ':generateContent', key, body);
+    const j = await call('models/' + encodeURIComponent(model) + ':generateContent', key, body, signal);
     if (j.promptFeedback && j.promptFeedback.blockReason) throw new Error('AI가 이 대사는 번역하지 않았어요 (내용 제한). 직접 번역해 주세요');
     const c = (j.candidates || [])[0];
     const text = c && c.content && (c.content.parts || []).filter(p => p.text && !p.thought).map(p => p.text).join('').trim();
